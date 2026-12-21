@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Sentinel.Core</AssemblyName>
+    <RootNamespace>Sentinel</RootNamespace>
+    <Description>Sentinel core: driver enumeration, Authenticode/catalog verification, ACPI/CPU surface dump, baseline anomaly comparison, AI risk scoring, bot device/keyboard monitoring. Clean-room, MIT.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Trained weights, produced by tools/train_model.py (see tools/training-report.json). -->
+    <EmbeddedResource Include="Ai\model.json" />
+  </ItemGroup>
+</Project>

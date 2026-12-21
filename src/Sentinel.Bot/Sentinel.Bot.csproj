@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Sentinel.Bot</AssemblyName>
+    <RootNamespace>Sentinel.Bot</RootNamespace>
+    <Description>Sentinel Bot: lightweight watch agent. Polls USB/HID device inventory, watches for BadUSB-style keyboard bursts, scores events with the local AI model, appends alerts as JSONL. Alert-only in MVP.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Sentinel.Core\Sentinel.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,124 @@
+{
+  "format": "sentinel-ai/1",
+  "trainedOn": "synthetic templates seed=20261221 generated 2026-12-21; stdlib logistic regression",
+  "warning": "Trained on synthetic feature templates only. Holdout metrics describe the synthetic generator, NOT real-world malware detection accuracy.",
+  "models": {
+    "driver": {
+      "features": [
+        "unsigned",
+        "test_signed_suspected",
+        "invalid_signature",
+        "unknown_signature",
+        "self_signed_signer",
+        "chain_untrusted",
+        "path_outside_standard",
+        "no_service_entry",
+        "boot_start_service",
+        "hash_changed_vs_baseline",
+        "signature_changed_vs_baseline",
+        "signer_changed_vs_baseline"
+      ],
+      "weights": [
+        4.591952,
+        2.387291,
+        5.20629,
+        0.239912,
+        2.403021,
+        1.357709,
+        2.970829,
+        2.990422,
+        1.232607,
+        0.854114,
+        1.572452,
+        1.594743
+      ],
+      "bias": -3.724388,
+      "threshold": 0.5,
+      "holdout": {
+        "n": 800,
+        "accuracy": 0.985,
+        "precision": 0.9897,
+        "recall": 0.9796,
+        "tp": 384,
+        "fp": 4,
+        "tn": 404,
+        "fn": 8
+      },
+      "trainSize": 3200
+    },
+    "surface": {
+      "features": [
+        "acpi_checksum_invalid_ratio",
+        "acpi_changed_ratio",
+        "acpi_added_ratio",
+        "acpi_removed_ratio",
+        "xsdt_mismatch_ratio",
+        "cpu_identity_changed",
+        "hypervisor_bit_changed",
+        "hvci_disabled",
+        "secureboot_disabled",
+        "testsigning_on"
+      ],
+      "weights": [
+        2.863184,
+        6.42519,
+        2.014979,
+        0.946975,
+        -5.445389,
+        0.531347,
+        0.493675,
+        1.913643,
+        0.64809,
+        0.003619
+      ],
+      "bias": 0.583308,
+      "threshold": 0.5,
+      "holdout": {
+        "n": 800,
+        "accuracy": 0.9762,
+        "precision": 0.9882,
+        "recall": 0.9675,
+        "tp": 417,
+        "fp": 5,
+        "tn": 364,
+        "fn": 14
+      },
+      "trainSize": 3200
+    },
+    "device": {
+      "features": [
+        "is_keyboard_hid",
+        "report_rate_norm",
+        "unknown_vendor",
+        "new_device",
+        "regular_burst",
+        "sustained_high_rate",
+        "hid_over_usb",
+        "spoofed_class"
+      ],
+      "weights": [
+        -0.283319,
+        2.105697,
+        0.812412,
+        -1.68088,
+        3.552747,
+        1.8214,
+        -0.270042,
+        2.251378
+      ],
+      "bias": -3.275264,
+      "threshold": 0.5,
+      "holdout": {
+        "n": 800,
+        "accuracy": 0.9738,
+        "precision": 0.9757,
+        "recall": 0.9733,
+        "tp": 401,
+        "fp": 10,
+        "tn": 378,
+        "fn": 11
+      },
+      "trainSize": 3200
+    }
+  }
+}

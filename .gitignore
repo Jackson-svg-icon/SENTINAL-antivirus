@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+dist/
+*.user
+.vs/
+
+# Runtime artefacts
+sentinel-bot-alerts.jsonl
+*-alerts.jsonl
+baseline*.json
+!sample-report.json
+report*.json
+!tools/training-report.json
+
+# Secrets / local certs (never commit keys)
+*.pfx
+*.pvk
+sentinel-dev.cer
+
+# OS noise
+Thumbs.db
+Desktop.ini
