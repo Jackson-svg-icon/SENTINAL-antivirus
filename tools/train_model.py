@@ -39,6 +39,9 @@ def gen_driver():
         {"boot_start_service": 1.0},                          # legitimate boot driver
         {"hash_changed_vs_baseline": 1.0},                    # plausible legitimate driver update
         {"chain_untrusted": 0.3},                             # vendor chain quirk, digest valid
+        {"no_service_entry": 1.0},                            # signed inbox boot module (hal.dll, kd.dll, BOOTVID...) has no service key
+        {"path_outside_standard": 1.0, "no_service_entry": 0.5},  # signed vendor driver installed outside DriverStore (e.g. VirtualBox)
+        {"unknown_signature": 1.0, "no_service_entry": 1.0},  # catalog-signed inbox module, catalog check unavailable non-elevated
     ]
     malicious = [
         {"unsigned": 1, "path_outside_standard": 1, "no_service_entry": 1},

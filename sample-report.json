@@ -1,8 +1,8 @@
 {
   "tool": "Sentinel",
   "toolVersion": "0.1.0",
-  "generatedUtc": "2026-12-21T19:13:19.5587907+00:00",
-  "hostName": "REDACTED-HOST (sample truncated to 40 of 230 drivers; see README)",
+  "generatedUtc": "2026-12-21T19:27:27.8654903+00:00",
+  "hostName": "REDACTED-HOST (sample truncated to 40 of 231 drivers)",
   "operatingSystem": "Microsoft Windows 10.0.26200",
   "osArchitecture": "X64",
   "processArchitecture": "X64",
@@ -50,7 +50,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0764,
+      "aiRiskScore": 0.0523,
       "aiVerdict": "LowRisk"
     },
     {
@@ -79,7 +79,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0764,
+      "aiRiskScore": 0.0523,
       "aiVerdict": "LowRisk"
     },
     {
@@ -108,7 +108,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -137,7 +137,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0236,
+      "aiRiskScore": 0.0084,
       "aiVerdict": "LowRisk"
     },
     {
@@ -166,7 +166,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -195,7 +195,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -224,7 +224,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -253,7 +253,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.2434,
+      "aiRiskScore": 0.282,
       "aiVerdict": "LowRisk"
     },
     {
@@ -282,7 +282,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0236,
+      "aiRiskScore": 0.0084,
       "aiVerdict": "LowRisk"
     },
     {
@@ -311,7 +311,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -340,7 +340,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0236,
+      "aiRiskScore": 0.0084,
       "aiVerdict": "LowRisk"
     },
     {
@@ -369,7 +369,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -398,7 +398,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -429,7 +429,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3789,
+      "aiRiskScore": 0.1224,
       "aiVerdict": "LowRisk"
     },
     {
@@ -458,7 +458,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0236,
+      "aiRiskScore": 0.0084,
       "aiVerdict": "LowRisk"
     },
     {
@@ -487,7 +487,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0236,
+      "aiRiskScore": 0.0084,
       "aiVerdict": "LowRisk"
     },
     {
@@ -518,8 +518,8 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.6511,
-      "aiVerdict": "Suspicious"
+      "aiRiskScore": 0.1106,
+      "aiVerdict": "LowRisk"
     },
     {
       "serviceName": "bowser",
@@ -547,7 +547,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -578,7 +578,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3789,
+      "aiRiskScore": 0.1224,
       "aiVerdict": "LowRisk"
     },
     {
@@ -607,7 +607,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -636,7 +636,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -665,7 +665,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -694,7 +694,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -723,7 +723,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -752,7 +752,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -781,7 +781,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -810,7 +810,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -839,7 +839,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -870,7 +870,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3243,
+      "aiRiskScore": 0.0172,
       "aiVerdict": "LowRisk"
     },
     {
@@ -901,7 +901,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3243,
+      "aiRiskScore": 0.0172,
       "aiVerdict": "LowRisk"
     },
     {
@@ -932,7 +932,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3243,
+      "aiRiskScore": 0.0172,
       "aiVerdict": "LowRisk"
     },
     {
@@ -963,7 +963,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3243,
+      "aiRiskScore": 0.0172,
       "aiVerdict": "LowRisk"
     },
     {
@@ -992,7 +992,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -1021,7 +1021,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0764,
+      "aiRiskScore": 0.0523,
       "aiVerdict": "LowRisk"
     },
     {
@@ -1052,7 +1052,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3243,
+      "aiRiskScore": 0.0172,
       "aiVerdict": "LowRisk"
     },
     {
@@ -1083,7 +1083,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3243,
+      "aiRiskScore": 0.0172,
       "aiVerdict": "LowRisk"
     },
     {
@@ -1112,7 +1112,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0764,
+      "aiRiskScore": 0.0523,
       "aiVerdict": "LowRisk"
     },
     {
@@ -1141,7 +1141,7 @@
         "note": "CryptQueryObject found no embedded PKCS7 (Win32 -2146885623)"
       },
       "flags": [],
-      "aiRiskScore": 0.0298,
+      "aiRiskScore": 0.0633,
       "aiVerdict": "LowRisk"
     },
     {
@@ -1170,7 +1170,7 @@
         "note": null
       },
       "flags": [],
-      "aiRiskScore": 0.0236,
+      "aiRiskScore": 0.0084,
       "aiVerdict": "LowRisk"
     },
     {
@@ -1201,7 +1201,7 @@
       "flags": [
         "no-service-registry-entry"
       ],
-      "aiRiskScore": 0.3243,
+      "aiRiskScore": 0.0172,
       "aiVerdict": "LowRisk"
     }
   ],
@@ -1216,12 +1216,46 @@
           "length": 132,
           "revision": 3,
           "checksumValid": true,
-          "oemId": "LENOVO",
+          "oemId": "REDACTED-HOST",
           "oemTableId": "TC-M1A",
-          "oemRevision": null,
-          "creatorId": null,
-          "creatorRevision": null,
+          "oemRevision": 5536,
+          "creatorId": "AMI",
+          "creatorRevision": 65555,
           "sha256": "affacd5409f15214c76edae0eeb9e0dff2141136abdfe567aa795e2d28437434",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "DBG2",
+          "requestedSignature": "DBG2",
+          "length": 84,
+          "revision": 0,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "MSFT",
+          "creatorRevision": 95,
+          "sha256": "aea1c9bee68701e1494b059a903683e20672a15f71dd3b5553e2ddb1022f0184",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "DBGP",
+          "requestedSignature": "DBGP",
+          "length": 52,
+          "revision": 1,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "MSFT",
+          "creatorRevision": 95,
+          "sha256": "fa71e095bb4365ced53efb1761993c454930e4fdad28c47ced933d8e2886ecda",
           "rsdtPhysicalAddress": null,
           "xsdtPhysicalAddress": null,
           "pointerEntryCount": null,
@@ -1233,11 +1267,11 @@
           "length": 194764,
           "revision": 2,
           "checksumValid": true,
-          "oemId": "LENOVO",
+          "oemId": "REDACTED-HOST",
           "oemTableId": "TC-M1A",
-          "oemRevision": null,
-          "creatorId": null,
-          "creatorRevision": null,
+          "oemRevision": 5536,
+          "creatorId": "INTL",
+          "creatorRevision": 538313762,
           "sha256": "a326533b7efe8b6e8e9785556969166a5f8d3359186d9e906646490162a40657",
           "rsdtPhysicalAddress": null,
           "xsdtPhysicalAddress": null,
@@ -1250,12 +1284,29 @@
           "length": 276,
           "revision": 6,
           "checksumValid": true,
-          "oemId": "LENOVO",
+          "oemId": "REDACTED-HOST",
           "oemTableId": "TC-M1A",
-          "oemRevision": null,
-          "creatorId": null,
-          "creatorRevision": null,
+          "oemRevision": 5536,
+          "creatorId": "AMI",
+          "creatorRevision": 65555,
           "sha256": "864315a8943c0247cc75a068089f8af099fbed5e6ca3e61545d1ec872b4c62dc",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "FPDT",
+          "requestedSignature": "FPDT",
+          "length": 68,
+          "revision": 1,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "AMI",
+          "creatorRevision": 65555,
+          "sha256": "9e6e2afcb7411d847e772b24b8bb263e1cdfcc5aa778e6a67357bd572b3a1302",
           "rsdtPhysicalAddress": null,
           "xsdtPhysicalAddress": null,
           "pointerEntryCount": null,
@@ -1267,12 +1318,29 @@
           "length": 56,
           "revision": 1,
           "checksumValid": true,
-          "oemId": "LENOVO",
+          "oemId": "REDACTED-HOST",
           "oemTableId": "TC-M1A",
-          "oemRevision": null,
-          "creatorId": null,
-          "creatorRevision": null,
-          "sha256": "35c15a6f8a3739f9d032cab8f5acb3fd5fc1776a09edb315c2380bb51f38d70f",
+          "oemRevision": 5536,
+          "creatorId": "MSFT",
+          "creatorRevision": 95,
+          "sha256": "35c15a6f8a3739f9d032cab8f5acb3fd5fc1776a09edb515c2380bb51f38d70f",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "LPIT",
+          "requestedSignature": "LPIT",
+          "length": 148,
+          "revision": 1,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "MSFT",
+          "creatorRevision": 95,
+          "sha256": "bfee71fce97e57aae4fef62b72c76c567e3f09d13e20f5734048e39b19ac5755",
           "rsdtPhysicalAddress": null,
           "xsdtPhysicalAddress": null,
           "pointerEntryCount": null,
@@ -1284,12 +1352,46 @@
           "length": 60,
           "revision": 1,
           "checksumValid": true,
-          "oemId": "LENOVO",
+          "oemId": "REDACTED-HOST",
           "oemTableId": "TC-M1A",
-          "oemRevision": null,
-          "creatorId": null,
-          "creatorRevision": null,
+          "oemRevision": 5536,
+          "creatorId": "MSFT",
+          "creatorRevision": 151,
           "sha256": "15c5bfe8d29b28bfb69a11b3652638d42001d1699e0aecee8aa3a3a208d2f704",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "MSDM",
+          "requestedSignature": "MSDM",
+          "length": 85,
+          "revision": 3,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "AMI",
+          "creatorRevision": 65555,
+          "sha256": "1bcbdc407f07210e3936543d7e54bc1e390039baf4327a5d039a4a8bd6ffaa2d",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "SLIC",
+          "requestedSignature": "SLIC",
+          "length": 374,
+          "revision": 1,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "AMI",
+          "creatorRevision": 65555,
+          "sha256": "dfd1441cae2cd601bdec086beaf8b3ca6e1431bdbd702d95d42e377b114bbacd",
           "rsdtPhysicalAddress": null,
           "xsdtPhysicalAddress": null,
           "pointerEntryCount": null,
@@ -1301,12 +1403,46 @@
           "length": 956,
           "revision": 1,
           "checksumValid": true,
-          "oemId": "LENOVO",
+          "oemId": "REDACTED-HOST",
           "oemTableId": "TC-M1A",
-          "oemRevision": null,
-          "creatorId": null,
-          "creatorRevision": null,
+          "oemRevision": 5536,
+          "creatorId": "INTL",
+          "creatorRevision": 538313762,
           "sha256": "2a490002d88141eb375e72ef716c0bfd779dee8786cecfe869a030ce7785958b",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "TPM2",
+          "requestedSignature": "TPM2",
+          "length": 52,
+          "revision": 3,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "AMI",
+          "creatorRevision": 0,
+          "sha256": "a581bc2d9b97b06619e3e57b4390db09232933375194a95bb788a5dfe1b4a81d",
+          "rsdtPhysicalAddress": null,
+          "xsdtPhysicalAddress": null,
+          "pointerEntryCount": null,
+          "pointerEntriesHex": []
+        },
+        {
+          "signature": "UEFI",
+          "requestedSignature": "UEFI",
+          "length": 66,
+          "revision": 1,
+          "checksumValid": true,
+          "oemId": "REDACTED-HOST",
+          "oemTableId": "TC-M1A",
+          "oemRevision": 5536,
+          "creatorId": "",
+          "creatorRevision": 16777235,
+          "sha256": "c8ed45e1f71898c7d64bc3582383b6711aa54147093a4f10ddad6d3d68bf5338",
           "rsdtPhysicalAddress": null,
           "xsdtPhysicalAddress": null,
           "pointerEntryCount": null,
@@ -1318,23 +1454,47 @@
           "length": 220,
           "revision": 1,
           "checksumValid": true,
-          "oemId": "LENOVO",
+          "oemId": "REDACTED-HOST",
           "oemTableId": "TC-M1A",
-          "oemRevision": null,
-          "creatorId": null,
-          "creatorRevision": null,
+          "oemRevision": 5536,
+          "creatorId": "AMI",
+          "creatorRevision": 65555,
           "sha256": "bbde362d08f0f1bf68c0b2042f8c37d00e47ea626640425d6d3f7ff6b42a37f1",
           "rsdtPhysicalAddress": null,
           "xsdtPhysicalAddress": null,
           "pointerEntryCount": 23,
-          "pointerEntriesHex": []
+          "pointerEntriesHex": [
+            "0xCC597AE8",
+            "0xCC597C00",
+            "0xCC597C88",
+            "0xCC597CD0",
+            "0xCC597D10",
+            "0xCC5980D0",
+            "0xCC598170",
+            "0xCC5982E8",
+            "0xCC598340",
+            "0xCC59B4A0",
+            "0xCC59DB88",
+            "0xCC59DBC0",
+            "0xCC59E820",
+            "0xCC59E868",
+            "0xCC59F748",
+            "0xCC59F7E0",
+            "0xCC59F808",
+            "0xCC59FAA8",
+            "0xCC5A2AB0",
+            "0xCC5A2AE8",
+            "0xCC5A2B40",
+            "0xCC5A2B78",
+            "0xCC5D7560"
+          ]
         }
       ],
       "firmProviderSignatures": [],
       "tablesProbed": 36,
       "xsdtPointerEntryCount": 23,
-      "enumerationNote": "SAMPLE: ACPI headers transcribed from a real Sentinel surface run on the test host; XSDT lists 23 entries, 7 signatures matched (duplicate SSDTs unreachable via GetSystemFirmwareTable).",
-      "rsdpNote": "RSDP not exposed via GetSystemFirmwareTable from user mode on this Windows build (see README)."
+      "enumerationNote": "Probed 36 known ACPI signatures via GetSystemFirmwareTable (no true enumeration exists). Matched 15 table(s). XSDT lists 23 pointer entries; any gap vs matched count means tables with signatures outside the probed list, duplicate-signature tables (SSDT), or OEM tables not reachable this way.",
+      "rsdpNote": "RSDP not exposed via GetSystemFirmwareTable from user mode on this Windows build; XSDT/RSDT pointer entries in Tables are the guest-visible substitute. An EL1/EL2-level RSDP walk would need kernel or host-hypervisor access."
     },
     "cpu": {
       "source": "CpuidX86",
@@ -1349,7 +1509,7 @@
       "hypervisorVendor": "Microsoft Hv",
       "leaves": {
         "0x00000000/0": "EAX=00000016 EBX=756E6547 ECX=6C65746E EDX=49656E69",
-        "0x00000001/0": "EAX=000906E9 EBX=06100800 ECX=FFDAF38F EDX=BFEBFBFF",
+        "0x00000001/0": "EAX=000906E9 EBX=00100800 ECX=FFDAF38F EDX=BFEBFBFF",
         "0x00000007/0": "EAX=00000000 EBX=009C6FB9 ECX=00000000 EDX=BC000400",
         "0x80000000/0": "EAX=80000008 EBX=00000000 ECX=00000000 EDX=00000000",
         "0x80000002/0": "EAX=65746E49 EBX=2952286C ECX=726F4320 EDX=4D542865",
@@ -1427,23 +1587,24 @@
         "note": "RDMSR is privileged (ring 0). Sentinel ships no kernel driver in the MVP, so no MSR values are read."
       }
     ],
-    "aiRiskScore": null,
-    "aiVerdict": null
+    "aiRiskScore": 0.1438,
+    "aiVerdict": "LowRisk"
   },
   "anomalies": [],
   "comparison": null,
   "ai": {
     "aiModelLoaded": true,
     "modelTrainedOn": "synthetic templates seed=20261221 generated 2026-12-21; stdlib logistic regression",
-    "driverHighestRisk": 0.6511,
+    "driverHighestRisk": 0.282,
     "driversHighRisk": 0,
-    "driversSuspicious": 1,
-    "surfaceRisk": null,
-    "surfaceVerdict": null,
-    "overallRisk": 0.6511,
-    "note": "SAMPLE: AI scores recomputed from Ai/model.json by tools script for this redacted sample; original scan predates AI integration. Trained on synthetic feature templates only. Holdout metrics describe the synthetic generator, NOT real-world malware detection accuracy."
+    "driversSuspicious": 0,
+    "surfaceRisk": 0.1438,
+    "surfaceVerdict": "LowRisk",
+    "overallRisk": 0.282,
+    "note": "AI = tiny logistic models trained on synthetic templates (tools/train_model.py). Scores are triage for human review; signature verification and the baseline diff are authoritative. Trained on synthetic feature templates only. Holdout metrics describe the synthetic generator, NOT real-world malware detection accuracy."
   },
   "warnings": [
+    "SAMPLE: truncated from a full 231-driver scan on the x64 test host; see README Status.",
     "testsigning state unknown: bcdedit requires elevation (re-run elevated for an authoritative value). See Integrity.TestSigningEvidence.",
     "loaded-module base addresses are zeroed by the kernel for this (non-elevated) token; paths/sizes are unaffected. Re-run elevated for base addresses."
   ]

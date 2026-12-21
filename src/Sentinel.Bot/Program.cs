@@ -266,7 +266,8 @@ internal static class Program
         {
             try
             {
-                string line = JsonSerializer.Serialize(ev, ReportWriter.JsonOptions);
+                // True JSONL: exactly one compact JSON object per line.
+                string line = JsonSerializer.Serialize(ev, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 File.AppendAllText(_logPath, line + "\n");
             }
             catch (Exception ex) { Console.Error.WriteLine($"bot log write failed: {ex.Message}"); }

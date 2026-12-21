@@ -187,6 +187,10 @@ enumerated; 147 embedded-signature digest-verified `Signed`, 80 catalog-signed r
 HVCI all `Enabled`; testsigning `Unknown` non-elevated (bcdedit access denied — by design);
 ACPI: 7 probed tables matched (XSDT lists 23 entries — duplicate SSDTs are unreachable via
 this API, see report note); CPUID shows `GenuineIntel` + `Microsoft Hv` hypervisor.
-`self-test` covers ACPI parsing, CPUID decoders, comparer, AI scoring, and the burst
-detector with synthetic inputs. Fresh builds on *that* host are currently blocked by Smart
-App Control enforcement — use BUILD.md's dev-cert path or a non-SAC machine/guest to run.
+`self-test` (38 checks) covers ACPI parsing, CPUID decoders, comparer, AI scoring, and the
+burst detector with synthetic inputs; end-to-end verified on the dev host including a tampered-
+baseline compare (exit 2, anomalies flagged) and a 6-second Bot watch with the real keyboard hook.
+That host enforces Smart App Control, so unsigned builds are blocked there until signed —
+`scripts\Trust-SentinelDevCert.ps1` (elevated, reversible) provisions a local dev cert for this;
+the shipped `dist\` builds on the dev host run under that cert. Prefer a real code-signing
+certificate for anything you distribute.
