@@ -39,6 +39,16 @@ Run **elevated** for: authoritative `bcdedit` testsigning value, catalog-signatu
 # alerts append to .\sentinel-bot-alerts.jsonl ; Ctrl+C stops
 ```
 
+## Run (Host companion, PC authority side)
+```powershell
+.\dist\Sentinel.Host.exe self-test
+.\dist\Sentinel.Host.exe demo
+New-Item -ItemType Directory -Force C:\sentinel-watch | Out-Null
+.\dist\Sentinel.exe scan --publish-dir C:\sentinel-watch
+.\dist\Sentinel.Host.exe monitor --dir C:\sentinel-watch --once --pin-baseline baseline.json --out host-report.json
+```
+macOS EL2 backend: see `host-companion/macos/README.md` (build on a Mac; not built by `scripts\build.ps1`).
+
 ## Smart App Control (this dev PC hits it — read before calling it "broken")
 Windows Smart App Control / WDAC in enforce mode blocks **unsigned** local builds
 (`0x800711C7`, "Application Control policy has blocked this file"), including loose

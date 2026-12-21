@@ -34,7 +34,7 @@ Write-Host "Imported into LocalMachine Root + TrustedPeople."
 
 $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $signtool) { throw "signtool.exe not found (install the Windows SDK)." }
-foreach ($exe in @("Sentinel.exe", "Sentinel.Bot.exe")) {
+foreach ($exe in @("Sentinel.exe", "Sentinel.Bot.exe", "Sentinel.Host.exe")) {
     $p = Join-Path $Dist $exe
     if (Test-Path $p) { & $signtool.FullName sign /fd SHA256 /s My /n "Sentinel Dev (local self-sign)" $p }
 }

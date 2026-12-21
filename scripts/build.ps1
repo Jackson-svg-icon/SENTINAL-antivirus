@@ -22,12 +22,12 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not $Output) { $Output = Join-Path $root "dist" }
 New-Item -ItemType Directory -Force $Output | Out-Null
 
-foreach ($proj in @("src\Sentinel.Antivirus\Sentinel.Antivirus.csproj", "src\Sentinel.Bot\Sentinel.Bot.csproj")) {
+foreach ($proj in @("src\Sentinel.Antivirus\Sentinel.Antivirus.csproj", "src\Sentinel.Bot\Sentinel.Bot.csproj", "src\Sentinel.Host\Sentinel.Host.csproj")) {
     Write-Host "Publishing $proj ($Runtime) -> $Output"
     dotnet publish (Join-Path $root $proj) -c Release -r $Runtime --self-contained false `
         -p:PublishSingleFile=true -o $Output --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "publish failed: $proj" }
 }
-Write-Host "Done: $Output\Sentinel.exe  and  $Output\Sentinel.Bot.exe"
+Write-Host "Done: $Output\Sentinel.exe , $Output\Sentinel.Bot.exe and $Output\Sentinel.Host.exe"
 Write-Host "Retrain AI weights after feature changes:  py tools\train_model.py"
 Write-Host "Self-test:  Sentinel.exe self-test"

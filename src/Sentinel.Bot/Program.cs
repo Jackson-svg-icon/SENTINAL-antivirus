@@ -70,6 +70,13 @@ internal static class Program
             if (score is not null && AiScorer.VerdictFor("device", score.Value) == "HighRisk") _highRiskCount++;
         }
         foreach (var w in warnings) Console.WriteLine($"! {w}");
+        if (o.PublishDir is not null)
+        {
+            var payload = new { tool = "Sentinel.Bot", generatedUtc = DateTimeOffset.UtcNow, devices = devices };
+            string json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true });
+            string published = ReportWriter.AtomicWriteJson(o.PublishDir, $"bot-inventory-{DateTimeOffset.UtcNow:yyyyMMddTHHmmssZ}.json", json);
+            Console.Error.WriteLine($"published inventory to host channel: {published}");
+        }
         Emit(new BotEvent
         {
             Kind = "device-inventory",
@@ -175,6 +182,11 @@ internal static class Program
                             AiFeatures = feats,
                         };
                         Emit(ev, o);
+                        if (o.PublishDir is not null)
+                        {
+                            string json = JsonSerializer.Serialize(ev, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true });
+                            ReportWriter.AtomicWriteJson(o.PublishDir, $"bot-event-{DateTimeOffset.UtcNow:yyyyMMddTHHmmssZfff}.json", json);
+                        }
                         Console.WriteLine($"[BOT] {ev.Message} ai={ev.AiRiskScore ?? -1:F2} ({ev.AiVerdict ?? "NoAI"})");
                         if (o.RescanOnAlert) Console.WriteLine(RescanSummary(o.BaselinePath));
                     }
@@ -286,6 +298,7 @@ internal static class Program
         public string LogPath = "sentinel-bot-alerts.jsonl";
         public int Threshold = 30;
         public string? BaselinePath;
+        public string? PublishDir;
         public bool RescanOnAlert;
         public bool NoKeyboardHook;
         public bool Once;
@@ -308,6 +321,7 @@ internal static class Program
                     case "--log": o.LogPath = Next(a); break;
                     case "--threshold": o.Threshold = Math.Max(1, NextInt(a)); break;
                     case "--baseline": o.BaselinePath = Next(a); break;
+                    case "--publish-dir": o.PublishDir = Next(a); break;
                     case "--rescan-on-alert": o.RescanOnAlert = true; o.Watch = true; break;
                     case "--no-keyboard-hook": o.NoKeyboardHook = true; break;
                     case "--once": o.Once = true; break;

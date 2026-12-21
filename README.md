@@ -19,9 +19,40 @@ Sentinel.Antivirus (Sentinel.exe)     Sentinel.Bot (Sentinel.Bot.exe)
   ACPI/CPU dump · comparer · tiny AI models (embedded model.json)
 ```
 
-Two processes, not Docker containers: both must run natively inside the Windows
+Two guest processes, not Docker containers: both must run natively inside the Windows
 guest (a Linux container cannot use these Windows APIs). Run them as separate
 scheduled tasks/services if you want isolation.
+
+**Host companion (PC build, `Sentinel.Host.exe` + `Sentinel.Host.Core`)** — the
+authority side, running on the PC host today:
+- **Guest↔host telemetry channel**: guest publishes report JSON atomically into a
+  shared folder (`Sentinel.exe scan --publish-dir DIR`, Bot `--publish-dir`); host
+  consumes/validates it (`Sentinel.Host monitor --dir DIR`). TCP-loopback transport
+  included for dev; macOS socket/serial adapters plug into the same interface.
+- **Memory ownership database**: page-granular (16K) ownership — `FREE, GUEST_DATA,
+  GUEST_CODE, GUEST_PT, HV_PRIVATE, AI_PRIVATE, DMA_ALLOWED` — with double-ownership,
+  protected-transition, and guest-write violation logging. Guest claims are reconciled
+  *against* this database, never the reverse.
+- **Stage-2 / SPTM-adapted tracker**: guest page-table pages are host-registered;
+  every guest PT entry is validated (target must be owned, EXECUTE only on GuestCode,
+  no aliasing HV_PRIVATE/AI_PRIVATE, no WRITE on code). Plus a privileged-operation
+  monitor (PT writes, MMIO, hypercalls, stage-2 faults, DMA) with Allow/Deny/Alert.
+- **DMA mediation (default-deny)**: devices get DMA only after quarantine approval or
+  allowlist, only into granted pages (expiring grants); staging devices are confined
+  to staging-tagged pages; DMA faults revoke grants, block the device, disable the port.
+- **USB quarantine flow**: new device → staged in staging DMA domain → behaviour
+  window (guest Bot feeds burst/HID facts) → **Allowed** (handed off to Windows guest)
+  or **Killed** (simulate-unplug: DMA revoked, device treated as removed). Timeout
+  in staging = killed (default-deny). The guest Bot only detects/reports; the host decides.
+
+Tier status (honest): **Tier 1 in-guest sensor — built & verified. Tier 2a PC host
+companion (above) — built & verified on PC** (`Sentinel.Host self-test` 23/23, real
+guest→host publish/consume round-trip reconciling 231 drivers into 17,891 GuestCode +
+231 GuestPt pages). **Tier 2b Apple-Silicon EL2 native backend — source in
+`host-companion/macos/` (Swift/Virtualization.framework), not yet compiled** (no macOS
+SDK on the dev PC; stock macOS exposes no stage-2 intercept API, so hardware PT
+interception there needs Aura's EL2 exits feeding the same tracker). **Tier 3 signed
+kernel driver — still future.**
 
 ## What it does
 
@@ -71,25 +102,33 @@ Scores flag drivers (`ai-high-risk`/`ai-suspicious`) but **never** quarantine/de
 
 ## What it does NOT do (please read before trusting it)
 
-- **It is not an EL2 hypervisor and cannot be one from inside the Windows guest.**
-  On Apple Silicon the EL2 component (Hypervisor.framework host process) is more
-  privileged than the guest; guest code at EL0/EL1 cannot reach it. A true
-  SPTM-style page-table monitor must live **host-side** (see Architecture). This repo's
-  Windows side is the *in-guest sensor* that such a host component would consume.
+- **The PC host build is not EL2.** `Sentinel.Host` runs on the PC as the authority-side
+  policy core today; the Apple-Silicon EL2 native backend (`host-companion/macos/`) is
+  source-only until built on a Mac, and stock macOS Hypervisor.framework/VZ exposes no
+  stage-2 page-table intercept API — hardware PT interception needs Aura's EL2 exits
+  (or Apple-internal components) feeding the tracker. The *logic* (ownership DB,
+  stage-2 validation, DMA mediation, quarantine) is built and tested; the *hardware
+  event source* on Apple Silicon is the remaining backend work. Guest code at EL0/EL1
+  still cannot reach EL2 — the Windows side remains the sensor, the host is the authority.
 - **Signing is not optional because "it's a hypervisor".** User-mode EXEs run unsigned
   (with SmartScreen/SAC friction); kernel drivers on x64/ARM64 Windows require
   properly signed drivers regardless of hypervisors; a distributed macOS host app
   needs Apple signing/notarization. Sentinel MVP ships **no kernel driver at all** —
   therefore no MSR reads, no kernel callbacks, no "strict IOMMU enforcement".
-- **No real IOMMU control from user mode.** DMA-remapping policy is enforced by the
-  hypervisor + OS kernel (VT-d/AMD-Vi on x86; host device assignment on Apple Silicon).
-  The Bot implements the guest-visible approximation (inventory + BadUSB scoring).
-- **The AI is not trained on real malware and its numbers are not real-world accuracy.**
-  It was trained by `tools/train_model.py` on synthetic feature templates (seeded,
-  with noise + label flips). Held-out *synthetic* accuracy is ~97–98% per model
-  (`tools/training-report.json`) — that measures fit to our own generator, nothing more.
-  Treat scores as triage. The deterministic checks (digest verification, baseline diff)
-  are the authority; AI is a ranking hint on top.
+- **No guest-side IOMMU control; host mediation is policy, hardware enforces.**
+  DMA-remapping itself is enforced by the platform (VT-d/AMD-Vi on PC, SMMU on Apple
+  Silicon, Aura device assignment). `DmaMediator` is the host policy brain (default-deny,
+  staging confinement, fault→port-disable) that a platform backend must consult; the
+  guest Bot only detects/reports. On a PC without IOMMU-backed assignment to the guest,
+  grants are tracked/reconciled, not hardware-enforced — see ARCHITECTURE.md.
+- **The shipped AI weights are synthetic-trained; real-data training is guardrailed, not yet promoted.**
+  `tools/train_model.py` trains on synthetic templates (~97–98% held-out *synthetic* accuracy,
+  `tools/training-report.json` — fit to our own generator, nothing more). The real pipeline
+  (`tools/collect_real.py` → `dataset/`, `tools/train_real.py`) collects actual telemetry:
+  148 digest-verified real-good drivers so far, **0 real-bad** — so the real trainer correctly
+  reports `INSUFFICIENT_DATA` and refuses promotion until ≥30 good + ≥30 bad real rows per kind
+  exist (`tools/training-report-real.json`, kept separate from synthetic numbers). Deterministic
+  checks remain the authority; AI is triage.
 - **Not an antivirus replacement.** No file scanning of user documents, no realtime
   process/interception protection, no remediation/quarantine, no cloud reputation.
   No network code at all in the MVP.
@@ -120,18 +159,22 @@ baselines are integrity *references*, store them accordingly (e.g. read-only, ha
 
 ## Architecture & the EL2 / SPTM / IOMMU story
 
-`docs/ARCHITECTURE.md` is the design doc with the three tiers:
-1. **In-guest (this repo, runs today):** Antivirus scan/compare + Bot watch, JSON reports.
-2. **Host companion (future, macOS):** a Hypervisor.framework process that owns the VM,
-   introspects guest memory/registers from EL2, and consumes this repo's JSON schema
-   over a guest↔host channel (vsock/virtio-serial/shared file). *This* is where an
-   SPTM-like page-table monitor, strict device-assignment policy, and true IOMMU-style
-   mediation belong — mirroring, in public terms, how Apple's Secure Page Table Monitor
-   sits more privileged than the OS kernel it protects.
-3. **Signed kernel driver (future, optional):** WHQL/attestation-signed callbacks for
-   in-kernel visibility. Explicitly not bypassed with test-signing; if testsigning is
-   required for your own dev driver, Sentinel will *report* testsigning=Yes as an anomaly
-   against a hardened baseline — that's a feature.
+`docs/ARCHITECTURE.md` has the full design. Status by tier:
+
+| Tier | What | Status |
+|---|---|---|
+| 1. In-guest sensor | Antivirus scan/compare + Bot watch (this repo, Windows) | **Built & verified** |
+| 2a. PC host companion | `Sentinel.Host` authority core: channel, ownership DB, stage-2 tracker, DMA mediation, USB quarantine | **Built & verified on PC** (self-test 23/23; real guest→host round-trip) |
+| 2b. Apple-Silicon EL2 native backend | Swift/VZ host in `host-companion/macos/` owning the VM, feeding EL2 exits into the same core | **Source built, not yet compiled** (no macOS SDK on dev PC; stock VZ has no stage-2 intercept API — Aura exits required) |
+| 3. Signed kernel driver | WHQL/attestation callbacks for in-kernel visibility | Future/optional (testsigning is reported as a finding, never bypassed) |
+
+The SPTM adaptation: Apple's Secure Page Table Monitor sits more privileged than the
+kernel and owns page-table updates. Sentinel's analogue puts *page ownership* in the
+host (Tier 2): guest PT pages are host-registered, every guest PT entry is validated
+before it counts, and HV_PRIVATE/AI_PRIVATE memory can never be aliased or made
+executable/writable by the guest. On PC the tracker is fed by telemetry reconciliation;
+on Apple Silicon it must additionally be fed by Aura EL2 exits (stock macOS exposes no
+such intercept) — the policy logic is identical either way.
 
 ## Prior art (public sources this design follows)
 
@@ -159,6 +202,12 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 .\dist\Sentinel.exe compare --baseline baseline.json
 .\dist\Sentinel.Bot.exe --once
 .\dist\Sentinel.Bot.exe --simulate-badusb
+# host authority side (PC): guest publishes, host consumes + reconciles
+New-Item -ItemType Directory -Force C:\sentinel-watch | Out-Null
+.\dist\Sentinel.exe scan --publish-dir C:\sentinel-watch
+.\dist\Sentinel.Host.exe monitor --dir C:\sentinel-watch --once --pin-baseline baseline.json
+.\dist\Sentinel.Host.exe demo
+.\dist\Sentinel.Host.exe self-test
 ```
 Exit codes: `0` ok · `2` anomalies/high-risk alerts · `1` usage/IO error.
 Run elevated for authoritative testsigning + catalog checks. Smart App Control may block
@@ -168,29 +217,41 @@ unsigned local builds — see BUILD.md (dev-cert script included, admin-gated).
 
 ```
 Sentinel.sln
-src/Sentinel.Core/        models, enumerator, signature/catalog verify, integrity,
+src/Sentinel.Core/        guest models, enumerator, signature/catalog verify, integrity,
                           ACPI/CPU surface, comparer, AI (Ai/), bot parts (Bot/)
-src/Sentinel.Antivirus/   Sentinel.exe — scan/compare/drivers/surface/self-test
-src/Sentinel.Bot/         Sentinel.Bot.exe — watch/once/simulate-badusb
-tools/train_model.py      trains Ai/model.json (stdlib only, seeded synthetic data)
-scripts/build.ps1         publish both exes (win-x64 default; -Runtime win-arm64 for Aura)
+src/Sentinel.Antivirus/   Sentinel.exe — scan/compare/drivers/surface/self-test (+ --publish-dir)
+src/Sentinel.Bot/         Sentinel.Bot.exe — watch/once/simulate-badusb (detector/reporter only)
+src/Sentinel.Host.Core/   HOST authority core: ownership DB, stage-2 tracker, privop monitor,
+                          DMA mediator, USB quarantine, telemetry transports, HostMonitor
+src/Sentinel.Host/        Sentinel.Host.exe — monitor/demo/self-test (PC build, authority side)
+host-companion/macos/     Swift/VZ native backend source (EL2 tier, later; uncompiled on dev PC)
+tools/train_model.py      synthetic AI trainer -> Ai/model.json (stdlib, seeded)
+tools/collect_real.py     real telemetry -> dataset/real-collected.jsonl (deterministic auto-labels)
+tools/train_real.py       real-data trainer + promotion guardrails (refuses until data suffices)
+dataset/                  schema.json + real-collected.jsonl (148 real-good, 0 real-bad so far)
+scripts/build.ps1         publish exes (win-x64 default; -Runtime win-arm64 for Aura guest)
 scripts/Trust-SentinelDevCert.ps1   optional elevated SAC dev-signing helper
-docs/ARCHITECTURE.md      EL2 host-companion / SPTM / IOMMU design
-sample-report.json        redacted real scan from the x64 test host (AI scores injected)
+docs/ARCHITECTURE.md      tiers, EL2/SPTM/IOMMU design + honest status boundaries
+sample-report.json        redacted real scan from the x64 test host
 ```
 
-## Status (MVP, honest)
+## Status (honest)
 
-Compiled and exercised on the x64 dev host (Windows 11 build 26200): 230 loaded drivers
-enumerated; 147 embedded-signature digest-verified `Signed`, 80 catalog-signed reported
-`Unknown` (catalog check needs elevation), 3 dump drivers `FileNotFound`; Secure Boot/VBS/
-HVCI all `Enabled`; testsigning `Unknown` non-elevated (bcdedit access denied — by design);
-ACPI: 7 probed tables matched (XSDT lists 23 entries — duplicate SSDTs are unreachable via
-this API, see report note); CPUID shows `GenuineIntel` + `Microsoft Hv` hypervisor.
-`self-test` (38 checks) covers ACPI parsing, CPUID decoders, comparer, AI scoring, and the
-burst detector with synthetic inputs; end-to-end verified on the dev host including a tampered-
-baseline compare (exit 2, anomalies flagged) and a 6-second Bot watch with the real keyboard hook.
-That host enforces Smart App Control, so unsigned builds are blocked there until signed —
-`scripts\Trust-SentinelDevCert.ps1` (elevated, reversible) provisions a local dev cert for this;
-the shipped `dist\` builds on the dev host run under that cert. Prefer a real code-signing
+**Verified on the x64 dev host** (Windows 11 build 26200): guest scan (231 drivers: 148
+digest-verified `Signed`, 80 catalog `Unknown` non-elevated, 3 `FileNotFound`; Secure Boot/
+VBS/HVCI `Enabled`; testsigning `Unknown` non-elevated by design; 15 ACPI tables matched vs
+XSDT 23 entries, duplicate SSDTs unreachable via this API; CPUID `GenuineIntel` + `Microsoft Hv`);
+guest `self-test` 38/38; tampered-baseline compare exit 2; Bot once/watch/simulate all exercised
+(simulated BadUSB: AI 0.99); **host** `self-test` 23/23 (ownership, stage-2 validation, DMA
+default-deny/fault-kill, quarantine allow/kill/timeout, channel round-trip) and a real
+guest→host publish/consume cycle (231 drivers reconciled into the ownership DB, 0 alerts vs
+pinned baseline). Real-data pipeline: 148 real-good rows collected, promotion correctly refused
+(0 real-bad yet). Fresh clone builds clean; `win-arm64` publish succeeds for the Aura guest.
+
+**Not yet verified / not claimed:** macOS EL2 native backend compilation (no Mac SDK on the dev
+PC); hardware stage-2 interception on stock macOS (no public API — Aura exits required);
+hardware IOMMU enforcement from the PC host build (mediation logic tested, platform enforces);
+real-malware AI accuracy (no real-bad corpus yet — see dataset guardrails). Smart App Control
+on the dev host blocks unsigned builds; `scripts\Trust-SentinelDevCert.ps1` (elevated, reversible)
+provisions the local dev cert the shipped `dist\` builds run under. Use a real code-signing
 certificate for anything you distribute.

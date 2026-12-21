@@ -1,0 +1,20 @@
+{
+  "description": "Sentinel labeled telemetry dataset rows (one JSON object per line). Produced by tools/collect_real.py from guest sensor reports, Bot JSONL events, and host monitor output; consumed by tools/train_real.py. Feature names MUST match Sentinel.Core FeatureExtractor / tools/train_model.py exactly.",
+  "fields": {
+    "id": "string, stable unique id (collector-generated)",
+    "kind": "driver | surface | device",
+    "label": "good | bad | suspicious | unknown | null (null = needs human labelling)",
+    "provenance": "real-scan-auto-verified (deterministic check decided: digest-verified Signed=good, Unsigned/TestSigned/Invalid=bad) | real-scan (observed, unlabelled) | real-scan-diff (baseline diff decided) | simulated-tamper (tampered baseline experiment) | simulation (synthetic Bot demo) | human-labelled",
+    "timestampUtc": "ISO-8601 of the source observation",
+    "source": "guest-report | bot-jsonl | host-monitor | tamper-experiment",
+    "features": "object mapping feature name -> float in [0,1]; exact set per kind (see train_real.py FEATURES)",
+    "context": "object with identifying, non-feature facts (driver name/path/signer, ACPI signature, device VID:PID, verdict details)",
+    "notes": "optional free text"
+  },
+  "rules": [
+    "Only rows with label good/bad and provenance starting with 'real-' or 'human-' count as REAL training data.",
+    "simulated-* provenance rows are reported separately and never count toward real-data promotion thresholds.",
+    "Deterministic verdicts (signature digest, baseline diff) are the labelling authority for auto-labelled rows; AI scores in context are hints, not labels.",
+    "train_real.py refuses to promote a model unless each trained kind has >=30 good and >=30 bad REAL rows and real holdout accuracy >= 0.80."
+  ]
+}

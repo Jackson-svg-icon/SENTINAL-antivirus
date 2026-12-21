@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Sentinel.Host.Core</AssemblyName>
+    <RootNamespace>Sentinel.Host</RootNamespace>
+    <Description>Sentinel host companion core (portable): memory ownership database, stage-2/SPTM-adapted tracker, DMA mediator, USB quarantine, guest telemetry channel. Runs on Windows for development and on macOS/Linux beside the native EL2 backend.</Description>
+  </PropertyGroup>
+</Project>

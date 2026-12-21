@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Sentinel.Host</AssemblyName>
+    <RootNamespace>Sentinel.HostApp</RootNamespace>
+    <Description>Sentinel host companion (PC build): authority-side monitor consuming guest telemetry over shared-file/TCP channel, memory ownership DB, stage-2 tracker, DMA mediation, USB quarantine. Apple Silicon EL2 native backend lives in host-companion/macos (later tier).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Sentinel.Host.Core\Sentinel.Host.Core.csproj" />
+  </ItemGroup>
+</Project>

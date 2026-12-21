@@ -80,6 +80,13 @@ internal static class Program
             Console.Error.WriteLine($"baseline saved: {o.SaveBaselinePath}");
         }
 
+        if (o.PublishDir is not null)
+        {
+            string name = $"guest-report-{report.GeneratedUtc:yyyyMMddTHHmmssZ}-{Environment.MachineName}.json";
+            string published = ReportWriter.AtomicWriteJson(o.PublishDir, name, Finish(ReportWriter.ToJson(report), o));
+            Console.Error.WriteLine($"published to host channel: {published}");
+        }
+
         Emit(report, o);
 
         if (report.Comparison is not null && report.Comparison.TotalAnomalies > 0)
@@ -252,6 +259,7 @@ internal static class Program
         public string? OutputPath;
         public string? BaselinePath;
         public string? SaveBaselinePath;
+        public string? PublishDir;
         public string Format = "text"; // text | json | both -- only affects stdout/file when combined with --output
         public bool Redact;
         public bool Verbose;
@@ -273,6 +281,7 @@ internal static class Program
                     case "--output": case "-o": o.OutputPath = Next(a); break;
                     case "--baseline": o.BaselinePath = Next(a); break;
                     case "--save-baseline": o.SaveBaselinePath = Next(a); break;
+                    case "--publish-dir": o.PublishDir = Next(a); break;
                     case "--format":
                         o.Format = Next(a).ToLowerInvariant();
                         if (o.Format is not ("text" or "json" or "both"))

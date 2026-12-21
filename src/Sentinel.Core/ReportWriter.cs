@@ -14,6 +14,21 @@ public static class ReportWriter
 
     public static string ToJson(SentinelReport report) => JsonSerializer.Serialize(report, JsonOptions);
 
+    /// <summary>
+    /// Atomic publish for the guest→host telemetry channel: write to a temp name in the
+    /// same folder, then rename — the host consumer only ever sees complete JSON files
+    /// (works over shared folders / virtio-fs on the Aura stack).
+    /// </summary>
+    public static string AtomicWriteJson(string dir, string baseName, string content)
+    {
+        Directory.CreateDirectory(dir);
+        string finalPath = Path.Combine(dir, baseName);
+        string tmpPath = finalPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(tmpPath, content);
+        File.Move(tmpPath, finalPath);
+        return finalPath;
+    }
+
     public static SentinelReport FromJson(string json) =>
         JsonSerializer.Deserialize<SentinelReport>(json, JsonOptions)
         ?? throw new InvalidOperationException("baseline JSON deserialized to null");

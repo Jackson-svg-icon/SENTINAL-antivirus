@@ -1,0 +1,32 @@
+{
+  "generatedFrom": "tools/train_real.py (real telemetry; NOT synthetic)",
+  "totalRows": 233,
+  "counts": {
+    "device|bad|simulation": 1,
+    "driver|good|real-scan-auto-verified": 148,
+    "driver|None|real-scan": 83,
+    "surface|None|real-scan": 1
+  },
+  "kinds": {
+    "driver": {
+      "realGood": 148,
+      "realBad": 0,
+      "status": "INSUFFICIENT_DATA",
+      "needs": ">=30 good and >=30 bad real rows (have 148/0)"
+    },
+    "surface": {
+      "realGood": 0,
+      "realBad": 0,
+      "status": "INSUFFICIENT_DATA",
+      "needs": ">=30 good and >=30 bad real rows (have 0/0)"
+    },
+    "device": {
+      "realGood": 0,
+      "realBad": 0,
+      "status": "INSUFFICIENT_DATA",
+      "needs": ">=30 good and >=30 bad real rows (have 0/0)"
+    }
+  },
+  "promoted": false,
+  "note": "Real-data holdout metrics only. Synthetic metrics live in tools/training-report.json and are never mixed into these numbers."
+}
