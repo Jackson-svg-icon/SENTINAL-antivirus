@@ -1,0 +1,47 @@
+# SENTINEL Core x86_64 - freestanding build (gcc/ld, no libc, no OS).
+# QEMU/GRUB tools are located via env on the dev PC (WSL user-space QEMU):
+#   QEMU_BIN=: ~/qemu-root/usr/bin/qemu-system-x86_64   (with LD_LIBRARY_PATH set)
+#   GRUB_MKRESCUE=: ~/qemu-root/usr/bin/grub-mkrescue
+CC      ?= gcc
+LD      := ld
+CFLAGS  := -ffreestanding -nostdlib -nostartfiles -m64 -mno-red-zone -mno-sse -mno-mmx -mno-avx \
+           -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -O2 -I../common
+LDFLAGS := -T linker.ld -nostdlib -static --no-relax
+OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o
+QEMU_BIN ?= qemu-system-x86_64
+QEMU_LDIR ?= $(HOME)/qemu-root/usr/share/qemu
+GRUB_MKRESCUE ?= grub-mkrescue
+TIMEOUT ?= 8
+
+all: kernel.elf sentinel.iso
+
+kernel.elf: $(OBJS)
+	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+
+%.o: %.S
+	$(CC) $(CFLAGS) -c $< -o $@
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+sentinel.iso: kernel.elf grub.cfg
+	mkdir -p iso/boot/grub
+	cp kernel.elf iso/boot/kernel.elf
+	cp grub.cfg iso/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -o sentinel.iso iso
+
+# Primary path: GRUB ISO boot in QEMU under KVM (nested VMX).
+# NOTE: TCG cannot execute guest VMX; bare-metal KVM hosts work as-is.
+# The dev PC nests KVM under Hyper-V (WSL2), which presents IA32_FEATURE_CONTROL
+# locked with VMX-outside-SMX disabled, so VMXON is denied by the L0 hypervisor
+# there regardless of code (see README-x86.md). The LD_PRELOAD shim only fixes
+# KVM's own copy; it cannot override the hardware lock.
+run: sentinel.iso
+	LD_LIBRARY_PATH=$(HOME)/qemu-root/usr/lib/x86_64-linux-gnu:$(HOME)/qemu-root/lib/x86_64-linux-gnu \
+	timeout $(TIMEOUT) $(QEMU_BIN) -L $(QEMU_LDIR) -m 128 -accel kvm -cpu host \
+	  -cdrom sentinel.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
+
+clean:
+	rm -rf iso *.o kernel.elf sentinel.iso
+
+.PHONY: all run clean

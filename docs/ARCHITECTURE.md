@@ -1,104 +1,81 @@
-# Architecture — tiers, EL2, SPTM, IOMMU
+# Architecture — SENTINEL Core (bare-metal hypervisor) + archived sensor prototype
 
-## The privilege reality (read this first)
+## Pivot note
 
-Apple Silicon runs the macOS host at EL1 with the Hypervisor framework creating
-guest VMs whose vCPUs execute at EL2-entry/EL1/EL0 according to the architecture.
-**Code inside the Windows guest cannot observe or control EL2.** Any design that
-claims a Windows-guest binary "is the EL2 antivirus" is confused about exception
-levels. Sentinel therefore splits explicitly:
+The user-mode C#/.NET prototype (in-guest sensor, PC host companion simulators,
+synthetic/real AI trainers) has been **archived to `archive/host-sim/`** and is no
+longer the target. The real target is `hypervisor/`: a freestanding C/asm Type-1
+hypervisor (x86_64 VMX/EPT first, ARM64 EL2 second) verified in QEMU. This document
+describes that, and where the archived prototype fits historically.
 
-| Tier | Where | Privilege | Status |
-|---|---|---|---|
-| 1. In-guest sensor | Windows guest user mode (`Sentinel.exe`, `Sentinel.Bot.exe`) | EL0 (guest) | **Built & verified** |
-| 2a. PC host companion | `Sentinel.Host.exe` + `Sentinel.Host.Core` on a PC host | host user-mode policy authority | **Built & verified on PC** |
-| 2b. Apple-Silicon EL2 backend | macOS Swift/VZ host (`host-companion/macos/`) | host / EL2-adjacent | **Source built, not yet compiled** (no macOS SDK on dev PC) |
-| 3. Kernel driver | Windows guest kernel (signed) | EL1 (guest) | Future/optional, needs WHQL/attestation signing |
+## Privilege model
 
-**Trust boundary: EL2/host is the authority; the Windows side is the sensor.**
-Guest telemetry is *claims* — schema-checked, then reconciled against host-owned
-state (ownership DB, host-remembered baselines). The guest never sets its own trust
-level, never grants its own DMA, and never decides device fate.
+| Layer | Where | Status |
+|---|---|---|
+| L0 hypervisor (HV) | VMX root operation (x86) / EL2 (ARM) | **Built**: x86_64 code-complete (M1–M3), ARM64 verified in QEMU TCG (M3 Dom1 + M4) |
+| Dom1 watchdog | Second guest domain, own EPT/stage-2, raw ring buffer | **Built**: ARM verified; x86 code-complete |
+| Main guest (Dom0 payload) | EL1 / VMX non-root Ring-0 payload in QEMU tests | Test payloads in `guest.S` |
+| Windows in-guest sensor (former Tier 1) | Windows user mode | **Archived** (`archive/host-sim/`); a future Windows guest agent can feed a real HV, but is not the HV |
+| macOS host companion (former Tier 2) | Swift/VZ | Archived with the prototype (`archive/host-sim/` had the C# host; Swift sketch in `host-companion/`) — superseded by the bare-metal HV |
 
-## Tier 1 — in-guest sensor (built)
+Trust boundary: the hypervisor (L0) is the authority. It owns second-level tables,
+unmaps its own RAM from guests, locks its text read-only+execute (CR0.WP/EFER.NXE;
+SCTLR_EL2.WXN), traps writes to its code pages via EPT/stage-2 permissions, and
+traps sensitive MSRs via bitmaps. A Ring-0 rootkit in the guest can blind any
+user-mode sensor; it cannot blind L0 — its reads of HV RAM and writes to locked
+code fault in hardware and are reported to Dom1.
 
-- **Antivirus** produces the report schema (`SentinelReport` JSON): loaded drivers +
-  signature verdicts, OS integrity state (SecureBoot/VBS/HVCI/testsigning), ACPI/CPU
-  surface hashes, AI risk scores, baseline anomalies.
-- **Bot** reports device/keyboard facts (inventory, burst timing) — detector/reporter
-  only, never enforcer: it cannot block devices or input.
-- **Publish channel:** `scan --publish-dir` / Bot `--publish-dir` write JSON atomically
-  (temp file + rename) into a shared folder for the host (virtio-fs/share on Aura).
+## x86_64 (hypervisor/x86_64) — M1–M3
 
-## Tier 2a — PC host companion (built & verified)
+- Boot: Multiboot2 header → 32-bit entry builds identity tables → Long Mode.
+- Self-protection: fine-grained host tables (kernel .text/.rodata RO), CR0.WP=1,
+  EFER.NXE=1, CR4.VMXE set; IA32_FEATURE_CONTROL set to LOCK|OUTSIDE when unlocked.
+- EPT: hypervisor RAM `[1MiB,8MiB)` unmapped; guest payload pages R+X (writes trap);
+  MSR bitmap traps WRMSR to `IA32_LSTAR` (0xC0000082) with the write suppressed.
+- Dom1: second VMCS/EPTP domain; `common/ringbuf.h` carries trap records
+  (EPT/MSR/VMCALL) from VMX root to the watchdog payload (COM1 output, VMCALL done).
 
-`Sentinel.Host.Core` (portable C#, no Windows-only APIs) + `Sentinel.Host.exe`:
+**Verification status:** boots to VMXON on the dev PC; VMXON is denied by the
+Hyper-V L0 feature-control lock (see `hypervisor/README-x86.md` for the measured
+evidence). M1–M3 PASS lines are expected on a bare-metal KVM host and are **not
+claimed** until that run exists.
 
-- **Telemetry transports** (`ITelemetryTransport`): `SharedFileTransport` (shared folder,
-  works today incl. a real guest→host round-trip on the dev PC: 231 drivers reconciled,
-  17,891 GuestCode + 231 GuestPt pages, 0 alerts vs pinned baseline) and `TcpLoopbackTransport`
-  (dev/test). macOS socket/serial adapters implement the same interface in Tier 2b.
-- **Memory ownership database** (`MemoryOwnershipDatabase`): page-granular (16K default)
-  states `FREE, GUEST_DATA, GUEST_CODE, GUEST_PT, HV_PRIVATE, AI_PRIVATE, DMA_ALLOWED`.
-  Host-allocated GuestCode placement per driver, double-ownership and protected-transition
-  violations, guest-write gating (only GuestData/DmaAllowed are guest-writable).
-- **Stage-2 tracker / SPTM adaptation** (`Stage2Tracker` + `PrivilegedOperationMonitor`):
-  guest PT pages are host-registered; PT entries are validated (target owned, EXECUTE
-  only on GuestCode, no WRITE on code, no aliasing HV_PRIVATE/AI_PRIVATE). Privileged ops
-  (GuestPtWrite, MmioWrite, Hypercall, Stage2Fault, DmaAccess) get Allow/Deny/Alert
-  decisions, audited. This is the SPTM policy logic: *the host owns page-table truth*.
-- **DMA mediation** (`DmaMediator`, default-deny): grants only for Allowed/allowlisted
-  devices into pages transitioned to `DmaAllowed` (expiring); Staging devices confined
-  to staging-tagged pages; faults revoke all grants, block the device, disable the port.
-- **USB quarantine** (`UsbQuarantine`): `New → Staged → Allowed | Killed`.
-  Staged = staging DMA domain, behaviour window fed by guest Bot facts.
-  Kill triggers: unknown-vendor HID/keyboard, machine-regular burst ≥30/s, staging
-  timeout. Kill = simulate-unplug (DMA revoked, device treated as removed).
-  Allowed = hand off to the Windows guest (trust=Allowed, DMA grantable).
+## ARM64 (hypervisor/arm64) — M4 + Dom1, verified in QEMU TCG
 
-Verified by `Sentinel.Host self-test` (23 checks, all passing on PC) and `demo` mode
-(same scenario narrated). **Boundary:** on a PC *without* IOMMU-backed device assignment
-into the guest, DMA grants/quarantine are tracked and reconciled by policy, not
-hardware-enforced — the platform (VT-d/AMD-Vi, or Aura assignment) must consult the
-mediator to make them physical. We do not claim otherwise.
+- Entry at EL2 (`-machine virt,virtualization=on -cpu cortex-a76`); EL3→EL2 drop
+  handled if started higher.
+- EL2 stage-1: identity tables, kernel pages RO+X (4K split), `SCTLR_EL2.WXN=1`.
+- Stage-2: 4K granule, SL0=1 start-at-L1 (SL0=2/L0 requires 44-bit PA per ARM
+  S2InvalidSL; QEMU cortex-a76 is 40-bit — measured `PARange=0x2`), HV RAM
+  `[0x40000000,0x42000000)` unmapped, payload RX, UART device-mapped.
+- Traps: HVC from EL1 (resumed), stage-2 data abort on HV-RAM read (DFSC L2
+  translation fault) — both printed `[PASS]` on PL011 serial in QEMU.
+- Dom1: separate stage-2 (VTTBR switch), ring page at IPA `0x43000000` mapped to
+  the HV-owned ring page only; watchdog prints each trap record and HVCs done.
+  Verified serial transcript is in `hypervisor/README.md`.
 
-## Tier 2b — Apple-Silicon EL2 native backend (source, later)
+## IOMMU / DMA fences
 
-`host-companion/macos/` (Swift, Virtualization.framework): VM ownership (UEFI boot,
-virtio block/NAT, directory sharing for the telemetry folder), USB assignment
-execution point (`VZUSBDeviceManager`, macOS 15+), and the Aura integration points.
+Policy in the HV: guest mappings are the fence — device DMA from a guest domain
+can only reach pages its stage-2/EPT maps, and HV RAM / locked code are unmapped
+or read-only there, so DMA to them faults in hardware. On x86 targets this pairs
+with QEMU's `intel-iommu` (VT-d) and on ARM with `smmuv3` when devices are passed
+through; the hypervisor itself contains no device drivers, no USB stack, and no
+NIC — devices are assigned by the platform/QEMU, and Dom1 is the reporting domain.
+(Former user-mode "DMA mediation/quarantine simulators" are archived; they were
+policy mock-ups, not enforcement.)
 
-Hard limit, stated plainly: **stock macOS Hypervisor.framework/VZ exposes no stage-2
-page-table intercept API.** A full SPTM (intercepting every guest PT update at EL2)
-needs either Apple-internal EL2 components or Aura's own hypervisor exits feeding
-`PrivilegedOp` events into `Stage2Tracker`/`PrivilegedOperationMonitor`. The tracker
-policy is built and tested; the hardware event source on Apple Silicon is the
-remaining backend work. Until that is compiled, run, and fed real exits, Sentinel
-does **not** claim EL2 stage-2 enforcement — Tier 2a on PC is the working authority,
-Tier 2b is the same authority with a native event source.
+## AI
 
-Device/IOMMU policy on Apple Silicon: assignment decisions (allowlist VID/PID+class,
-default-deny, staging domain, kill-on-fault) are made by `UsbQuarantine`/`DmaMediator`;
-the backend executes attach/detach and DMA confinement via the platform (SMMU/VTZ,
-Aura assignment). Enforcement is platform hardware; *policy* is Sentinel's.
+No ML in the hypervisor (TCB rule). The archived trainers/synthetic weights remain
+in `archive/host-sim/tools/` for the former sensor-research thread only; they make
+no claims about the HV. Any future AI belongs in a Dom1-adjacent *non-HV* component
+consuming trap records — explicitly out of the HV TCB.
 
-## Tier 3 — signed kernel driver (future, optional)
+## Prior art
 
-Kernel callbacks (process/thread/image-load notify, object callbacks) would close the
-"rootkit hides from user enumeration" gap. Windows requires an attestation/WHQL-signed
-driver on x64/ARM64; test-signed dev drivers are for isolated dev machines only, and
-Sentinel will report testsigning=Yes as a finding. No bypasses, ever.
-
-## AI placement & the real-data pipeline
-
-AI scoring stays a *triage hint* in tier 1 (and can be mirrored host-side): models
-score observations (driver signature states, surface drift, device/keyboard timing)
-that tier 2 verifies independently. **Synthetic** weights (`tools/train_model.py`)
-ship today. The **real** pipeline (`tools/collect_real.py` → `dataset/` →
-`tools/train_real.py`) auto-labels from deterministic verdicts only (digest-verified
-Signed=good, Unsigned/TestSigned/Invalid=bad; Unknown stays unlabelled), reports
-holdout metrics on real rows *separately* from synthetic numbers, and refuses
-promotion until ≥30 good + ≥30 bad real rows per kind with ≥0.80 real holdout accuracy.
-Current real corpus: 148 good / 0 bad → promotion correctly refused. Deterministic
-checks (digest verification, baseline diff, ownership/stage-2 validation) remain the
-authority at every tier.
+Intel VT-x/EPT and ARM VMSAv8 (stage-2) architecture references; Linux KVM's
+nested-VMX feature-control handling and stage-2 pgtable definitions (used as
+encodings references during bring-up); Apple SPTM concept (EL2 page-table
+ownership) adapted here as HV-owned stage-2/EPT ownership for a Windows-class
+guest; Xen/KVM device-assignment DMA isolation literature.

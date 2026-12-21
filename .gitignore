@@ -22,5 +22,13 @@ sentinel-dev.cer
 Thumbs.db
 Desktop.ini
 
+# Hypervisor build artefacts
+hypervisor/**/*.elf
+hypervisor/**/*.iso
+hypervisor/**/*.flat
+hypervisor/**/*.o
+hypervisor/**/iso/
+*.tmp
+
 __pycache__/
 *.pyc

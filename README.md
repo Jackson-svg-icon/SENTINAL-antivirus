@@ -1,5 +1,10 @@
 # SENTINAL — EL2/Aura integrity monitor + guest antivirus (MVP)
 
+> **PIVOT (see `hypervisor/README.md`):** the real target is now `hypervisor/` — a
+> freestanding C/asm Type-1 hypervisor (x86_64 VMX/EPT M1–M3 code-complete, ARM64 EL2
+> M3/M4 **verified in QEMU TCG**). Everything below describes the archived user-mode
+> C# prototype in `archive/host-sim/`, kept for reference only.
+
 Independent, **clean-room** Windows-side integrity monitor for Windows running on
 Apple Silicon (the "Aura" stack: an ARM64 Windows guest under a host hypervisor),
 also fully usable on plain x64 Windows. Built from public documentation only —

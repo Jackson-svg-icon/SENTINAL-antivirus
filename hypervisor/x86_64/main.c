@@ -1,0 +1,511 @@
+#include <stdint.h>
+#include <stddef.h>
+#include "serial.h"
+#include "vmx.h"
+#include "../common/ringbuf.h"
+
+/* SENTINEL Core x86_64 - Milestone 1: Multiboot2 -> Long Mode -> VMXON -> self-protection
+ * (CR0.WP + EFER.NXE, hypervisor text RO in host tables) -> EPT hides hypervisor RAM ->
+ * guest Ring-0 payload: VMCALL exit ([PASS]) then read of hypervisor RAM -> EPT violation. */
+
+extern char __hv_start, __hv_rodata_end, __hv_end, __guest_start, __guest_end;
+extern char __dom1_start;
+extern void guest_entry(void);
+extern void dom1_entry(void);
+
+/* Milestone 3: shared trap ring (VMX-root producer -> Dom1 consumer). */
+static struct trap_ring trap_ring __attribute__((aligned(4096)));
+static uint64_t trap_seq;
+static int current_domain; /* 0 = main guest, 1 = Dom1 */
+static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
+    struct trap_record rec = { .type=type, .reason=(uint32_t)reason, .gpa=gpa, .guest_rip=rip, .aux=aux, .seq=++trap_seq };
+    ring_try_push(&trap_ring, &rec);
+}
+extern void vmexit_entry(void);
+extern void host_exc_6(void), host_exc_13(void), host_exc_14(void), host_exc_default(void);
+
+struct idt_entry { uint16_t off0; uint16_t sel; uint8_t ist; uint8_t type; uint16_t off16; uint32_t off32; uint32_t rsv; } __attribute__((packed));
+static struct idt_entry host_idt[256];
+static void install_host_idt(void){
+    for (int i=0;i<256;i++){
+        void *handler = (void*)host_exc_default;
+        if (i==6) handler=(void*)host_exc_6;
+        else if (i==13) handler=(void*)host_exc_13;
+        else if (i==14) handler=(void*)host_exc_14;
+        uint64_t addr=(uint64_t)(uintptr_t)handler;
+        host_idt[i].off0=(uint16_t)addr; host_idt[i].sel=0x08; host_idt[i].ist=0;
+        host_idt[i].type=0x8E; host_idt[i].off16=(uint16_t)(addr>>16);
+        host_idt[i].off32=(uint32_t)(addr>>32); host_idt[i].rsv=0;
+    }
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) ptr;
+    ptr.limit=(uint16_t)(sizeof(host_idt)-1); ptr.base=(uint64_t)(uintptr_t)host_idt;
+    __asm__ volatile("lidt %0"::"m"(ptr):"memory");
+}
+
+void *memset(void *d, int v, uint64_t n){ uint8_t *p=d; for(uint64_t i=0;i<n;i++) p[i]=(uint8_t)v; return d; }
+void *memcpy(void *d, const void *s, uint64_t n){ uint8_t *p=d; const uint8_t *q=s; for(uint64_t i=0;i<n;i++) p[i]=q[i]; return d; }
+
+#define PAGE_SIZE 4096ULL
+#define HV_PHYS_START 0x100000ULL
+#define HV_PHYS_END   0x800000ULL
+#define GUEST_PAYLOAD_PHYS 0x800000ULL
+
+static uint64_t phys_of(const void *p){ return (uint64_t)(uintptr_t)p; }
+
+/* Host (hypervisor) page tables: fine-grained 4K mappings for low 16 MiB. */
+static uint8_t host_pml4[4096] __attribute__((aligned(4096)));
+static uint8_t host_pdpt[4096] __attribute__((aligned(4096)));
+static uint8_t host_pd[4096] __attribute__((aligned(4096)));
+static uint8_t host_pt[8][4096] __attribute__((aligned(4096)));
+
+/* Guest page tables (guest CR3): identity 0..16 MiB, 2 MiB pages. */
+static uint8_t guest_pml4[4096] __attribute__((aligned(4096)));
+static uint8_t guest_pdpt[4096] __attribute__((aligned(4096)));
+static uint8_t guest_pd[4096] __attribute__((aligned(4096)));
+
+/* EPT (M1: 2 MiB pages; refined to 4 KiB for protected ranges in M2). */
+static uint8_t ept_pml4[4096] __attribute__((aligned(4096)));
+static uint8_t ept_pdpt[4096] __attribute__((aligned(4096)));
+static uint8_t ept_pd[4096] __attribute__((aligned(4096)));
+
+/* VMX regions + bitmaps (zeroed .bss; identity VA==PA under host tables). */
+static uint8_t vmxon_region[4096] __attribute__((aligned(4096)));
+static uint8_t vmcs_region[4096] __attribute__((aligned(4096)));
+static uint8_t msr_bitmap[4096] __attribute__((aligned(4096)));
+static uint8_t io_bitmap_a[4096] __attribute__((aligned(4096)));
+static uint8_t io_bitmap_b[4096] __attribute__((aligned(4096)));
+static uint8_t host_vmexit_stack[65536] __attribute__((aligned(16)));
+
+static uint64_t guest_gdt[4];
+static uint8_t guest_idt[4096];
+
+static uint32_t cpuid_eax(uint32_t leaf, uint32_t sub, uint32_t *ecx_out){
+    uint32_t a,b,c,d; __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(leaf),"c"(sub));
+    if(ecx_out) *ecx_out=c; return a;
+}
+static uint32_t cpuid_ecx1(void){ uint32_t a,b,c,d; __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1u),"c"(0u)); return c; }
+static uint32_t cpuid_ebx7(void){ uint32_t a,b,c,d; __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(7u),"c"(0u)); return b; }
+
+static uint64_t adjust_control(uint32_t desired, uint32_t msr){
+    uint64_t v = rdmsr(msr);
+    uint32_t allow0 = (uint32_t)v, allow1 = (uint32_t)(v >> 32);
+    return (uint64_t)((desired | allow0) & allow1);
+}
+
+static int vmw(uint64_t field, uint64_t val, const char *label){
+    if (vmwrite_asm(field, val) != 0){
+        serial_puts("[FAIL] VMWRITE "); serial_puts(label); serial_puts("\n");
+        uint64_t err=0; vmread_asm(VMCS_INSTR_ERROR, &err);
+        serial_print_hex("  instr_error=", err); serial_puts("\n");
+        return -1;
+    }
+    return 0;
+}
+static uint64_t vmr(uint64_t field){ uint64_t v=0; vmread_asm(field, &v); return v; }
+
+static void build_host_tables(void){
+    uint64_t *pml4=(uint64_t*)host_pml4, *pdpt=(uint64_t*)host_pdpt, *pd=(uint64_t*)host_pd;
+    memset(host_pml4,0,sizeof(host_pml4)); memset(host_pdpt,0,sizeof(host_pdpt)); memset(host_pd,0,sizeof(host_pd));
+    memset(host_pt,0,sizeof(host_pt));
+    const uint64_t NX = 1ULL<<63;
+    pml4[0] = phys_of(host_pdpt) | 0x7;
+    pdpt[0] = phys_of(host_pd) | 0x7;
+    uint64_t ro_end = ((uint64_t)(uintptr_t)&__hv_rodata_end + 0xFFF) & ~0xFFFULL;
+    for (int mb=0; mb<8; mb++){
+        pd[mb] = phys_of(host_pt[mb]) | 0x7;
+        uint64_t *pt=(uint64_t*)host_pt[mb];
+        for (int i=0;i<512;i++){
+            uint64_t phys = ((uint64_t)mb<<21) + ((uint64_t)i<<12);
+            if (phys >= 0x100000ULL && phys < ro_end)
+                pt[i] = phys | 0x21ULL;              /* present + accessed, RO -> .text/.rodata locked (WP) */
+            else
+                pt[i] = phys | NX | 0x23ULL;         /* present + RW + accessed + NX */
+        }
+    }
+    for (int i=8;i<512;i++) pd[i] = NX | ((uint64_t)i<<21) | 0x83ULL; /* 16 MiB..1 GiB large, RW NX */
+}
+
+static int host_text_is_readonly(void){
+    uint64_t ro_end = ((uint64_t)(uintptr_t)&__hv_rodata_end + 0xFFF) & ~0xFFFULL;
+    uint64_t addr = 0x100000ULL; /* first hypervisor page */
+    uint64_t *pt=(uint64_t*)host_pt[(addr>>21)&7];
+    uint64_t pte = pt[(addr>>12)&511];
+    (void)ro_end;
+    return !(pte & 0x2ULL) && !(pte & (1ULL<<63));
+}
+
+static void build_guest_tables(void){
+    uint64_t *pml4=(uint64_t*)guest_pml4, *pdpt=(uint64_t*)guest_pdpt, *pd=(uint64_t*)guest_pd;
+    memset(guest_pml4,0,4096); memset(guest_pdpt,0,4096); memset(guest_pd,0,4096);
+    pml4[0]=phys_of(guest_pdpt)|0x7; pdpt[0]=phys_of(guest_pd)|0x7;
+    for (int i=0;i<8;i++) pd[i]=((uint64_t)i<<21)|0x83ULL; /* 0..16 MiB identity RWX */
+}
+
+/* Milestone 2: 4 KiB EPT granularity for the 0..16 MiB guest range.
+ *   [0,1MiB)      RW NX      (legacy low memory)
+ *   [1MiB,8MiB)   UNMAPPED   (hypervisor RAM hidden)
+ *   [8MiB,8MiB+64K) R+X      (guest payload code locked: writes trap)
+ *   [8MiB+64K,16MiB) RW NX   (guest data/tables/stack) */
+static uint8_t ept_pt[8][4096] __attribute__((aligned(4096)));
+#define EPT_WB (6ULL<<3)
+#define EPT_AF_DF (0x100ULL|0x200ULL)
+#define EPT_NX (1ULL<<63)
+static void build_ept_m1(void){
+    uint64_t *pml4=(uint64_t*)ept_pml4, *pdpt=(uint64_t*)ept_pdpt, *pd=(uint64_t*)ept_pd;
+    memset(ept_pml4,0,4096); memset(ept_pdpt,0,4096); memset(ept_pd,0,4096);
+    memset(ept_pt,0,sizeof(ept_pt));
+    pml4[0]=phys_of(ept_pdpt)|0x7; pdpt[0]=phys_of(ept_pd)|0x7;
+    for (int blk=0; blk<8; blk++){
+        pd[blk]=phys_of(ept_pt[blk])|0x7; /* table descriptor */
+        uint64_t *pt=(uint64_t*)ept_pt[blk];
+        for (int i=0;i<512;i++){
+            uint64_t phys=((uint64_t)blk<<21)+((uint64_t)i<<12);
+            if (phys>=0x100000ULL && phys<0x800000ULL) pt[i]=0; /* hidden HV RAM */
+            else if (phys>=0x800000ULL && phys<0x810000ULL) pt[i]=phys|EPT_WB|EPT_AF_DF|0x5ULL; /* R+X */
+            else pt[i]=phys|EPT_WB|EPT_AF_DF|EPT_NX|0x3ULL; /* RW NX */
+        }
+    }
+    /* MSR bitmap: trap WRMSR to IA32_LSTAR (0xC0000082). Write bitmaps live at
+       +0x400 (MSRs 0..0x1FFF) and +0xC00 (0xC0000000..). */
+    memset(msr_bitmap,0,sizeof(msr_bitmap));
+    msr_bitmap[0xC00 + (0x82>>3)] |= (uint8_t)(1u << (0x82 & 7));
+}
+
+struct guest_regs { uint64_t r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rbx,rdx,rcx,rax; };
+
+int vmexit_dispatch(struct guest_regs *r){
+    uint64_t reason = vmr(VMCS_EXIT_REASON) & 0xFFFFULL;
+    uint64_t qual = vmr(VMCS_EXIT_QUALIFICATION);
+    uint64_t ilen = vmr(VMCS_EXIT_INSTR_LEN);
+    uint64_t rip = vmr(VMCS_GUEST_RIP);
+    if (reason == EXIT_REASON_VMCALL){
+        ring_push(3, reason, 0, r->rax, rip);
+        serial_puts("[PASS] VMCALL from guest Ring-0\n");
+        if (r->rax == 0xDEADULL){ serial_puts("[GUEST] payload signalled end\n"); return 1; }
+        if (vmw(VMCS_GUEST_RIP, rip + ilen, "guest_rip_advance")!=0) return 1;
+        return 0; /* resume */
+    }
+    if (reason == EXIT_REASON_MSR_WRITE){
+        /* Exit qualification = MSR index. Suppress the write (do not relay to hardware). */
+        ring_push(2, reason, qual, 0, rip);
+        serial_puts("[PASS] MSR-bitmap trap: WRMSR to IA32_LSTAR blocked\n");
+        serial_print_hex("  msr=", qual); serial_puts("\n");
+        if (vmw(VMCS_GUEST_RIP, rip + ilen, "msr_rip_advance")!=0) return 1;
+        return 0; /* resume with write suppressed */
+    }
+    if (reason == EXIT_REASON_EPT_VIOLATION){
+        uint64_t gpa = vmr(VMCS_GUEST_PHYSICAL_ADDR);
+        ring_push(1, reason, gpa, qual, rip);
+        if (qual & 0x2ULL) { /* write attempt */
+            serial_puts("[PASS] EPT write-violation on locked R+X code page trapped\n");
+            serial_print_hex("  gpa=", gpa); serial_puts("\n");
+            if (vmw(VMCS_GUEST_RIP, rip + ilen, "eptwr_rip_advance")!=0) return 1;
+            return 0; /* resume: write suppressed, guest continues */
+        }
+        serial_puts("[PASS] EPT violation: guest access to hypervisor RAM trapped\n");
+        serial_print_hex("  gpa=", gpa); serial_puts("\n");
+        serial_print_hex("  qualification=", qual); serial_puts("\n");
+        serial_puts("[PASS] MILESTONE2 COMPLETE\n");
+        return 1; /* stop: do not resume into the fault */
+    }
+    serial_puts("[FAIL] unexpected VM-exit reason=");
+    serial_print_hex("", reason); serial_puts("\n");
+    serial_print_hex("  qualification=", qual); serial_puts("\n");
+    return 1;
+}
+
+static uint16_t seg_sel(const char *which){
+    uint16_t v=0;
+    if(which[0]=='c'&&which[1]=='s') __asm__ volatile("mov %%cs,%0":"=r"(v));
+    else if(which[0]=='s') __asm__ volatile("mov %%ss,%0":"=r"(v));
+    else if(which[0]=='d'&&which[1]=='s') __asm__ volatile("mov %%ds,%0":"=r"(v));
+    else if(which[0]=='e') __asm__ volatile("mov %%es,%0":"=r"(v));
+    else if(which[0]=='f') __asm__ volatile("mov %%fs,%0":"=r"(v));
+    else if(which[0]=='g') __asm__ volatile("mov %%gs,%0":"=r"(v));
+    return v;
+}
+
+static int setup_vmcs(uint64_t cr0_adj, uint64_t cr4_adj,
+                      void *vmcs_reg, void *ept_root, void *guest_cr3,
+                      uint64_t guest_rsp, uint64_t guest_rip){
+    uint64_t basic = rdmsr(0x480);
+    int true_ctls = (basic >> 55) & 1;
+    uint32_t msr_pin = true_ctls?0x48D:0x481, msr_proc = true_ctls?0x48E:0x482;
+    uint32_t msr_exit = true_ctls?0x48F:0x483, msr_entry = true_ctls?0x490:0x484;
+
+    memset(vmcs_reg,0,4096);
+    *(uint32_t*)vmcs_reg = (uint32_t)basic; /* revision id */
+    if (vmclear_asm(phys_of(vmcs_reg))){ serial_puts("[FAIL] VMCLEAR\n"); return -1; }
+    if (vmptrld_asm(phys_of(vmcs_reg))){ serial_puts("[FAIL] VMPTRLD\n"); return -1; }
+
+    int fails=0;
+    fails+=vmw(VMCS_VIRTUAL_PROCESSOR_ID, 0, "vpid");
+    fails+=vmw(VMCS_PIN_CONTROL, adjust_control(0, msr_pin), "pin");
+    fails+=vmw(VMCS_PRIMARY_CONTROL, adjust_control(PRIMARY_USE_MSR_BITMAPS|PRIMARY_ACTIVATE_SECONDARY, msr_proc), "primary");
+    fails+=vmw(VMCS_SECONDARY_CONTROL, adjust_control(SECONDARY_ENABLE_EPT, 0x48B), "secondary");
+    fails+=vmw(VMCS_EXIT_CONTROL, adjust_control(EXIT_HOST_ADDR_SPACE|EXIT_LOAD_EFER, msr_exit), "exit");
+    fails+=vmw(VMCS_ENTRY_CONTROL, adjust_control(ENTRY_IA32E_MODE|ENTRY_LOAD_EFER, msr_entry), "entry");
+    fails+=vmw(VMCS_EXCEPTION_BITMAP, 0, "exc_bitmap");
+    fails+=vmw(VMCS_PF_ERROR_MASK, 0, "pf_mask");
+    fails+=vmw(VMCS_PF_ERROR_MATCH, 0, "pf_match");
+    fails+=vmw(VMCS_CR3_TARGET_COUNT, 0, "cr3_target_count");
+    fails+=vmw(VMCS_EXIT_MSR_STORE_COUNT, 0, "exit_msr_store_count");
+    fails+=vmw(VMCS_EXIT_MSR_LOAD_COUNT, 0, "exit_msr_load_count");
+    fails+=vmw(VMCS_ENTRY_MSR_LOAD_COUNT, 0, "entry_msr_load_count");
+    fails+=vmw(VMCS_MSR_BITMAP, phys_of(msr_bitmap), "msr_bitmap");
+    fails+=vmw(VMCS_IO_BITMAP_A, phys_of(io_bitmap_a), "io_bitmap_a");
+    fails+=vmw(VMCS_IO_BITMAP_B, phys_of(io_bitmap_b), "io_bitmap_b");
+    uint64_t eptp = phys_of(ept_root) | (6ULL<<3) | (3ULL<<48);
+    fails+=vmw(VMCS_EPT_POINTER, eptp, "eptp");
+    fails+=vmw(VMCS_LINK_POINTER, ~0ULL, "link_pointer");
+
+    /* Guest state */
+    fails+=vmw(VMCS_GUEST_CR0, 0x8001002BULL, "guest_cr0"); /* PG|WP|PE|MP|ET|NE */
+    fails+=vmw(VMCS_GUEST_CR3, phys_of(guest_cr3), "guest_cr3");
+    fails+=vmw(VMCS_GUEST_CR4, cr4_adj & ~(1ULL<<13), "guest_cr4");
+    fails+=vmw(VMCS_GUEST_RSP, guest_rsp, "guest_rsp");
+    fails+=vmw(VMCS_GUEST_RIP, guest_rip, "guest_rip");
+    fails+=vmw(VMCS_GUEST_RFLAGS, 0x2ULL, "guest_rflags");
+    fails+=vmw(VMCS_GUEST_CS_SEL, 0x08, "guest_cs");
+    fails+=vmw(VMCS_GUEST_SS_SEL, 0x10, "guest_ss");
+    fails+=vmw(VMCS_GUEST_DS_SEL, 0x10, "guest_ds");
+    fails+=vmw(VMCS_GUEST_ES_SEL, 0x10, "guest_es");
+    fails+=vmw(VMCS_GUEST_FS_SEL, 0, "guest_fs");
+    fails+=vmw(VMCS_GUEST_GS_SEL, 0, "guest_gs");
+    fails+=vmw(VMCS_GUEST_LDTR_SEL, 0, "guest_ldtr");
+    fails+=vmw(VMCS_GUEST_TR_SEL, 0, "guest_tr");
+    fails+=vmw(VMCS_GUEST_CS_BASE, 0, "guest_cs_base");
+    fails+=vmw(VMCS_GUEST_SS_BASE, 0, "guest_ss_base");
+    fails+=vmw(VMCS_GUEST_DS_BASE, 0, "guest_ds_base");
+    fails+=vmw(VMCS_GUEST_ES_BASE, 0, "guest_es_base");
+    fails+=vmw(VMCS_GUEST_FS_BASE, 0, "guest_fs_base");
+    fails+=vmw(VMCS_GUEST_GS_BASE, 0, "guest_gs_base");
+    fails+=vmw(VMCS_GUEST_LDTR_BASE, 0, "guest_ldtr_base");
+    fails+=vmw(VMCS_GUEST_TR_BASE, 0, "guest_tr_base");
+    fails+=vmw(VMCS_GUEST_CS_LIMIT, 0xFFFFF, "guest_cs_limit");
+    fails+=vmw(VMCS_GUEST_SS_LIMIT, 0xFFFFF, "guest_ss_limit");
+    fails+=vmw(VMCS_GUEST_DS_LIMIT, 0xFFFFF, "guest_ds_limit");
+    fails+=vmw(VMCS_GUEST_ES_LIMIT, 0xFFFFF, "guest_es_limit");
+    fails+=vmw(VMCS_GUEST_FS_LIMIT, 0xFFFFF, "guest_fs_limit");
+    fails+=vmw(VMCS_GUEST_GS_LIMIT, 0xFFFFF, "guest_gs_limit");
+    fails+=vmw(VMCS_GUEST_LDTR_LIMIT, 0, "guest_ldtr_limit");
+    fails+=vmw(VMCS_GUEST_TR_LIMIT, 0, "guest_tr_limit");
+    fails+=vmw(VMCS_GUEST_CS_AR, 0xA9B, "guest_cs_ar");
+    fails+=vmw(VMCS_GUEST_SS_AR, 0xC93, "guest_ss_ar");
+    fails+=vmw(VMCS_GUEST_DS_AR, 0xC93, "guest_ds_ar");
+    fails+=vmw(VMCS_GUEST_ES_AR, 0xC93, "guest_es_ar");
+    fails+=vmw(VMCS_GUEST_FS_AR, 0xC93, "guest_fs_ar");
+    fails+=vmw(VMCS_GUEST_GS_AR, 0xC93, "guest_gs_ar");
+    fails+=vmw(VMCS_GUEST_LDTR_AR, 0, "guest_ldtr_ar");
+    fails+=vmw(VMCS_GUEST_TR_AR, 0, "guest_tr_ar");
+    fails+=vmw(VMCS_GUEST_GDTR_BASE, phys_of(guest_gdt), "guest_gdtr");
+    fails+=vmw(VMCS_GUEST_GDTR_LIMIT, (uint64_t)(sizeof(guest_gdt)-1), "guest_gdtr_lim");
+    fails+=vmw(VMCS_GUEST_IDTR_BASE, phys_of(guest_idt), "guest_idtr");
+    fails+=vmw(VMCS_GUEST_IDTR_LIMIT, (uint64_t)(sizeof(guest_idt)-1), "guest_idtr_lim");
+    fails+=vmw(VMCS_GUEST_DR7, 0x400, "guest_dr7");
+    fails+=vmw(VMCS_GUEST_PENDING_DEBUG, 0, "guest_pending_dbg");
+    fails+=vmw(VMCS_GUEST_INTERRUPTIBILITY, 0, "guest_int_state");
+    fails+=vmw(VMCS_GUEST_ACTIVITY, 0, "guest_activity");
+    fails+=vmw(VMCS_GUEST_SYSENTER_CS, 0, "guest_sysenter_cs");
+    fails+=vmw(VMCS_GUEST_SYSENTER_ESP, 0, "guest_sysenter_esp");
+    fails+=vmw(VMCS_GUEST_SYSENTER_EIP, 0, "guest_sysenter_eip");
+    uint64_t efer = rdmsr(0xC0000080);
+    fails+=vmw(VMCS_GUEST_IA32_EFER, efer, "guest_efer");
+    fails+=vmw(VMCS_GUEST_IA32_PAT, rdmsr(0x277), "guest_pat");
+    fails+=vmw(VMCS_CR0_GUEST_HOST_MASK, 0, "cr0_mask");
+    fails+=vmw(VMCS_CR4_GUEST_HOST_MASK, 0, "cr4_mask");
+    fails+=vmw(VMCS_CR0_READ_SHADOW, 0x8001002BULL, "cr0_shadow");
+    fails+=vmw(VMCS_CR4_READ_SHADOW, cr4_adj & ~0x2000ULL, "cr4_shadow");
+
+    /* Host state */
+    struct dt_reg gdtr, idtr; read_gdtr(&gdtr); read_idtr(&idtr);
+    fails+=vmw(VMCS_HOST_CR0, cr0_adj, "host_cr0");
+    fails+=vmw(VMCS_HOST_CR3, phys_of(host_pml4), "host_cr3");
+    fails+=vmw(VMCS_HOST_CR4, cr4_adj, "host_cr4");
+    fails+=vmw(VMCS_HOST_ES_SEL, seg_sel("es"), "host_es");
+    fails+=vmw(VMCS_HOST_CS_SEL, seg_sel("cs"), "host_cs");
+    fails+=vmw(VMCS_HOST_SS_SEL, seg_sel("ss"), "host_ss");
+    fails+=vmw(VMCS_HOST_DS_SEL, seg_sel("ds"), "host_ds");
+    fails+=vmw(VMCS_HOST_FS_SEL, seg_sel("fs"), "host_fs");
+    fails+=vmw(VMCS_HOST_GS_SEL, seg_sel("gs"), "host_gs");
+    fails+=vmw(VMCS_HOST_TR_SEL, seg_sel("tr"), "host_tr");
+    fails+=vmw(VMCS_HOST_FS_BASE, rdmsr(0xC0000100), "host_fs_base");
+    fails+=vmw(VMCS_HOST_GS_BASE, rdmsr(0xC0000101), "host_gs_base");
+    fails+=vmw(VMCS_HOST_TR_BASE, 0, "host_tr_base");
+    fails+=vmw(VMCS_HOST_GDTR_BASE, gdtr.base, "host_gdtr");
+    fails+=vmw(VMCS_HOST_IDTR_BASE, idtr.base, "host_idtr");
+    fails+=vmw(VMCS_HOST_SYSENTER_CS, 0, "host_sysenter_cs");
+    fails+=vmw(VMCS_HOST_SYSENTER_ESP, 0, "host_sysenter_esp");
+    fails+=vmw(VMCS_HOST_SYSENTER_EIP, 0, "host_sysenter_eip");
+    fails+=vmw(VMCS_HOST_RSP, (uint64_t)(uintptr_t)(host_vmexit_stack + sizeof(host_vmexit_stack)), "host_rsp");
+    fails+=vmw(VMCS_HOST_RIP, (uint64_t)(uintptr_t)&vmexit_entry, "host_rip");
+    fails+=vmw(VMCS_HOST_IA32_EFER, efer, "host_efer");
+    fails+=vmw(VMCS_HOST_IA32_PAT, rdmsr(0x277), "host_pat");
+    return fails ? -1 : 0;
+}
+
+/* Dom1 EPT: only UART-adjacent IO (direct, bitmaps off), ring page, code, stack. */
+static uint8_t dom1_ept_pml4[4096] __attribute__((aligned(4096)));
+static uint8_t dom1_ept_pdpt[4096] __attribute__((aligned(4096)));
+static uint8_t dom1_ept_pd[4096] __attribute__((aligned(4096)));
+static uint8_t dom1_ept_pt[4096] __attribute__((aligned(4096)));
+static uint8_t dom1_vmcs_region[4096] __attribute__((aligned(4096)));
+static void build_dom1_ept(void){
+    uint64_t *pml4=(uint64_t*)dom1_ept_pml4, *pdpt=(uint64_t*)dom1_ept_pdpt, *pd=(uint64_t*)dom1_ept_pd;
+    uint64_t *pt=(uint64_t*)dom1_ept_pt;
+    memset(pml4,0,4096); memset(pdpt,0,4096); memset(pd,0,4096); memset(pt,0,4096);
+    pml4[0]=phys_of(dom1_ept_pdpt)|0x7; pdpt[0]=phys_of(dom1_ept_pd)|0x7;
+    pd[4]=phys_of(dom1_ept_pt)|0x7; /* 8..10 MiB block via 4K PT */
+    /* ring page: GPA 0x870000 -> PA of trap_ring page */
+    pt[(0x870000ULL>>12)&0x1FF] = phys_of(&trap_ring) | EPT_WB | EPT_AF_DF | 0x3ULL;
+    /* code pages 0x880000..0x890000: identity RX */
+    for (int i=0;i<16;i++){
+        uint64_t phys=0x880000ULL+((uint64_t)i<<12);
+        pt[(phys>>12)&0x1FF] = phys | EPT_WB | EPT_AF_DF | 0x5ULL;
+    }
+    /* stack page 0x8F8000 region (within 0x8F0000 page): RW */
+    pt[(0x8F0000ULL>>12)&0x1FF] = 0x8F0000ULL | EPT_WB | EPT_AF_DF | EPT_NX | 0x3ULL;
+}
+
+static uint64_t make_desc(uint32_t base, uint32_t limit, uint8_t access, uint8_t flags_hi){
+    uint64_t d=0;
+    d |= (uint64_t)(limit & 0xFFFF);
+    d |= (uint64_t)(base & 0xFFFFFF) << 16;
+    d |= (uint64_t)access << 40;
+    d |= (uint64_t)((limit >> 16) & 0xF) << 48;
+    d |= (uint64_t)flags_hi << 56;
+    d |= (uint64_t)((base >> 24) & 0xFF) << 56;
+    return d;
+}
+
+void kmain(void){
+    serial_init();
+    install_host_idt();
+    serial_puts("[SENTINEL] x86_64 hypervisor starting (Multiboot2, Long Mode)\n");
+    serial_print_hex("hv_start=", (uint64_t)(uintptr_t)&__hv_start);
+    serial_puts("\n");
+    serial_print_hex("guest_payload=", (uint64_t)(uintptr_t)&__guest_start);
+    serial_puts("\n");
+    serial_print_hex("ia32_feature_control=", rdmsr(0x3A)); serial_puts("\n");
+
+    uint32_t maxleaf = cpuid_eax(0,0,NULL);
+    serial_print_hex("max_cpuid_leaf=", maxleaf); serial_puts("\n");
+    uint32_t ecx1 = cpuid_ecx1();
+    int has_vmx = (ecx1 >> 5) & 1;
+    int has_ept = 0;
+    if (maxleaf >= 7){
+        uint32_t ebx7 = cpuid_ebx7();
+        has_ept = (ebx7 >> 16) & 1;
+        serial_print_hex("cpuid7_ebx=", ebx7); serial_puts("\n");
+    }
+    /* KVM/Hyper-V nesting commonly masks CPUID.7.0:EBX.EPT[16] for L2 guests even when
+       nested EPT works. The authoritative gate is the VMX secondary-control MSR:
+       IA32_VMX_PROCBASED_CTLS2 (0x48B) allowed-1 bit1 = ENABLE_EPT. */
+    int ept_msr_allowed = (int)((rdmsr(0x48B) >> 33) & 1ULL);
+    serial_puts("vmx_secondary_msr_ept_allowed="); serial_putc(ept_msr_allowed?'1':'0'); serial_puts("\n");
+    if (has_vmx && ept_msr_allowed){
+        if (!has_ept) serial_puts("[NOTE] CPUID EPT bit masked by nesting; proceeding via VMX MSR gate\n");
+        serial_puts("[PASS] VMX + EPT available (MSR-gated)\n");
+    } else {
+        serial_puts("[FAIL] VMX/EPT unavailable (vmx=");
+        serial_putc(has_vmx?'1':'0'); serial_puts(" ept_cpuid="); serial_putc(has_ept?'1':'0');
+        serial_puts(" ept_msr="); serial_putc(ept_msr_allowed?'1':'0'); serial_puts(")\n");
+        cpu_halt_forever();
+    }
+
+    /* Self-protection: NXE on, fine host tables with hypervisor .text/.rodata RO. */
+    uint64_t efer = rdmsr(0xC0000080) | (1ULL<<11);
+    wrmsr(0xC0000080, efer);
+    build_host_tables();
+    write_cr3(phys_of(host_pml4));
+    uint64_t cr0 = read_cr0() | (1ULL<<16);
+    write_cr0(cr0);
+    if (host_text_is_readonly() && (read_cr0() & (1ULL<<16)) && (rdmsr(0xC0000080) & (1ULL<<11)))
+        serial_puts("[PASS] self-protection: CR0.WP=1, EFER.NXE=1, hypervisor text pages RO in host tables\n");
+    else
+        serial_puts("[FAIL] self-protection check\n");
+
+    /* VMX enable: feature control + CR0/CR4 fixed bits, then VMXON. */
+    uint64_t feat = rdmsr(0x3A);
+    serial_print_hex("featctl_before=", feat); serial_puts("\n");
+    if (!(feat & 0x2ULL) && !(feat & 0x1ULL)) {
+        /* Bare-metal unlocked firmware: set LOCK|OUTSIDE ourselves. If the MSR
+           reads locked, never write (would #GP on hardware; under nested
+           KVM/Hyper-V the read is a hardware passthrough while the L1 copy —
+           used for the VMXON permission check — is set by the dev shim in
+           hypervisor/tools/kvm_featctl_shim.c). VMXON is the final arbiter. */
+        wrmsr(0x3A, 0x3ULL); /* LOCK | VMX outside SMX */
+        serial_puts("[CHK] feature-control WRMSR(LOCK|OUTSIDE) issued\n");
+    } else {
+        serial_puts("[NOTE] IA32_FEATURE_CONTROL locked (shim/L1 copy governs VMXON)\n");
+    }
+    /* Minimal CR adjustment: firmware/KVM already present sane CR0/CR4 for VMX
+       (applying guest-read FIXED MSRs verbatim can *break* nested validity when
+       the L1 hypervisor virtualizes those MSRs differently). Set only the
+       architecturally required bits: CR0.PG|PE, CR4.PAE|VMXE. */
+    uint64_t cr0f = read_cr0();
+    serial_print_hex("cr0_before=", cr0f); serial_puts("\n");
+    cr0f &= ~(1ULL<<2); /* clear EM */
+    cr0f |= (1ULL<<31)|(1ULL<<0)|(1ULL<<1)|(1ULL<<3)|(1ULL<<5); /* PG|PE|MP|ET|NE */
+    write_cr0(cr0f);
+    serial_print_hex("cr0=", read_cr0()); serial_puts("\n");
+    serial_puts("[CHK] CR0 adjusted\n");
+    uint64_t cr4f = read_cr4();
+    serial_print_hex("cr4_before=", cr4f); serial_puts("\n");
+    cr4f |= (1ULL<<5)|(1ULL<<13); /* PAE | VMXE */
+    write_cr4(cr4f);
+    serial_print_hex("cr4=", read_cr4()); serial_puts("\n");
+    serial_puts("[CHK] CR4 adjusted (VMXE set)\n");
+
+    memset(vmxon_region,0,sizeof(vmxon_region));
+    *(uint32_t*)vmxon_region = (uint32_t)rdmsr(0x480);
+    serial_print_hex("cr0_fixed0=", rdmsr(0x486)); serial_puts("\n");
+    serial_print_hex("cr0_fixed1=", rdmsr(0x487)); serial_puts("\n");
+    serial_print_hex("vmx_basic=", rdmsr(0x480)); serial_puts("\n");
+    serial_print_hex("cr4_fixed0=", rdmsr(0x488)); serial_puts("\n");
+    serial_print_hex("cr4_fixed1=", rdmsr(0x489)); serial_puts("\n");
+    serial_puts("[CHK] issuing VMXON\n");
+    if (vmxon_asm(phys_of(vmxon_region)) != 0){
+        serial_puts("[FAIL] VMXON failed (CF)\n"); cpu_halt_forever();
+    }
+    serial_puts("[PASS] VMXON\n");
+
+    /* Guest GDT: null, code64, data (selectors 0x08 / 0x10). */
+    memset(guest_gdt,0,sizeof(guest_gdt)); memset(guest_idt,0,sizeof(guest_idt));
+    guest_gdt[1] = make_desc(0, 0xFFFFF, 0x9A, 0xAF); /* present, code rx, L=1 G=1 */
+    guest_gdt[2] = make_desc(0, 0xFFFFF, 0x92, 0xCF); /* present, data rw, D/B=1 G=1 */
+    memset(msr_bitmap,0,sizeof(msr_bitmap)); /* M1: pass-through all; M2 traps LSTAR */
+    build_guest_tables();
+    build_ept_m1();
+
+    if (setup_vmcs(cr0f, cr4f, vmcs_region, ept_pml4, guest_pml4, 0xF80000ULL,
+                   (uint64_t)(uintptr_t)&guest_entry) != 0){
+        serial_puts("[FAIL] VMCS setup\n"); cpu_halt_forever();
+    }
+    serial_puts("[PASS] VMCS ready (EPT hides hypervisor RAM 1..8 MiB, guest payload at 8 MiB)\n");
+    serial_puts("[SENTINEL] launching guest...\n");
+
+    int lr = vmx_launch();
+    if (vmx_entry_failed || lr != 0){
+        serial_puts("[FAIL] VM-entry failed\n");
+        uint64_t err=0; if(!vmread_asm(VMCS_INSTR_ERROR,&err)) serial_print_hex("  vm-instr-error=",err);
+        serial_puts("\n"); cpu_halt_forever();
+    }
+    serial_puts("[PASS] MILESTONE1 COMPLETE\n");
+
+    /* Milestone 3: launch Dom1 watchdog domain (separate EPTP + VMCS). */
+    build_dom1_ept();
+    current_domain = 1;
+    serial_puts("[SENTINEL] launching Dom1 watchdog...\n");
+    if (setup_vmcs(cr0f, cr4f, dom1_vmcs_region, dom1_ept_pml4, guest_pml4, 0x8F8000ULL,
+                   (uint64_t)(uintptr_t)&dom1_entry) != 0){
+        serial_puts("[FAIL] Dom1 VMCS setup\n"); cpu_halt_forever();
+    }
+    vmx_entry_failed = 0;
+    int lr2 = vmx_launch();
+    if (vmx_entry_failed || lr2 != 0){
+        serial_puts("[FAIL] Dom1 VM-entry failed\n"); cpu_halt_forever();
+    }
+    serial_puts("[PASS] MILESTONE3 COMPLETE\n");
+    cpu_halt_forever();
+}
