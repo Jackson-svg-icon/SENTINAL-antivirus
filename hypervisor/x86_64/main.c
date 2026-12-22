@@ -29,15 +29,19 @@ int current_domain; /* 0 = main guest, 1 = Dom1 (shared with svm.c) */
 static uint16_t pm_port;
 static int pm_probed;
 static uint32_t pm_first, pm_last, trap_timed;
+static uint32_t trap_ts_ticks[RINGBUF_CAPACITY]; /* PM ticks per ring slot (0 = untimed probe) */
 static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
     struct trap_record rec = { .type=type, .reason=(uint32_t)reason, .gpa=gpa, .guest_rip=rip, .aux=aux, .seq=++trap_seq };
-    ring_try_push(&trap_ring, &rec);
+    uint32_t slot = trap_ring.head;
+    if (ring_try_push(&trap_ring, &rec) != 0) return;
+    trap_ts_ticks[slot] = 0;
     if (type != RING_TYPE_DEVICE_PROBE) {
         if (!pm_probed) { pm_port = acpi_pm_timer_port(); pm_probed = 1; }
         if (pm_port) {
             uint32_t now = acpi_pm_timer_read(pm_port);
             if (trap_timed == 0) pm_first = now;
             pm_last = now;
+            trap_ts_ticks[slot] = now;
             trap_timed++;
         }
     }
@@ -61,6 +65,32 @@ void hv_telemetry_finalize(void)
     serial_print_hex("[HV] telemetry trap_count=", trap_timed);
     serial_print_hex(" burst_rate_us=", us);
     serial_print_hex(" pm_port=", pm_port);
+    serial_puts("\n");
+    /* Dump the captured Ring -1 trap trace (parsed by the offline dataset
+     * builder into watchdog/ai/data/qemu_ring_trace.txt). dt_ticks is the
+     * ACPI PM-timer delta since the previous timed trap (0 for probes and the
+     * first timed trap). */
+    uint32_t head = trap_ring.head;
+    if (head > RINGBUF_CAPACITY) head = RINGBUF_CAPACITY;
+    uint32_t prev = 0;
+    int have_prev = 0;
+    for (uint32_t i = 0; i < head; i++) {
+        const struct trap_record *r = &trap_ring.slots[i];
+        uint32_t dt = 0;
+        if (r->type != RING_TYPE_DEVICE_PROBE && trap_ts_ticks[i]) {
+            if (have_prev) dt = (trap_ts_ticks[i] - prev) & 0x00FFFFFFu;
+            prev = trap_ts_ticks[i];
+            have_prev = 1;
+        }
+        serial_print_hex("[HV] TRACE seq=", r->seq);
+        serial_print_hex(" type=", r->type);
+        serial_print_hex(" reason=", r->reason);
+        serial_print_hex(" gpa=", r->gpa);
+        serial_print_hex(" aux=", r->aux);
+        serial_print_hex(" dt_ticks=", dt);
+        serial_puts("\n");
+    }
+    serial_print_hex("[HV] TRACE_END count=", head);
     serial_puts("\n");
 }
 

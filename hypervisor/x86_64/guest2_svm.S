@@ -3,16 +3,21 @@
  * device policy (allow base class 0x06 bridge / 0x03 display / 0x01 mass
  * storage, quarantine everything else) and write a verdict entry at
  * 0x870C00+8+idx*16. The hypervisor launches Dom1 only after Dom0 has ended,
- * so the ring is finite: drain it until head == tail while accumulating
- * Part 3 telemetry features on the stack:
- *       [rsp+0]  npf_read_faults      (type 1, aux bit1 clear)
- *       [rsp+4]  npf_write_faults     (type 1, aux bit1 set)
- *       [rsp+8]  lstar_msr_writes     (type 2, gpa == 0xC0000082, aux == 1)
- *       [rsp+12] dma_faults           (type 5)
- *       [rsp+16] device_class_mismatch(number of quarantined probes)
- *       [rsp+20] burst_rate_us        (telemetry_area at 0x870E04)
- *   - call the compiled-in integer model (watchdog_ai_score /
- *     watchdog_ai_logit_q12, linked into .guest2.text) and print the score
+ * so the ring is finite: drain it until head == tail while accumulating the
+ * 8 telemetry features on the stack (struct watchdog_features, 8 x uint32):
+ *       [rsp+0]  npf_read_faults       (type 1, aux bit1 clear)
+ *       [rsp+4]  npf_write_faults      (type 1, aux bit1 set)
+ *       [rsp+8]  lstar_msr_writes      (type 2, gpa == 0xC0000082, aux == 1)
+ *       [rsp+12] dma_faults            (type 5)
+ *       [rsp+16] device_class_mismatch (number of quarantined probes)
+ *       [rsp+20] alert_burst_rate_us   (raw telemetry_area.burst_rate_us at
+ *                                       0x870E04, log-bucketed in C)
+ *       [rsp+24] tamper_flag_count     (type 2 EFER/LSTAR writes + type 7
+ *                                       CR0/CR4 tamper traps)
+ *       [rsp+28] entity_anomaly_score  (derived in C from the counters above)
+ *   - call watchdog_ai_finalize_features, then the compiled-in spliced
+ *     two-branch integer model (watchdog_ai_logit_q12 / watchdog_ai_score /
+ *     watchdog_ai_is_anomalous, linked into .guest2.text) and print results
  *   - set verdict_area.done and VMMCALL(0xDEAD)
  * The AI score is advisory only: the deterministic device policy above and
  * the hypervisor's SPTM/VT-d enforcement remain authoritative. */
@@ -25,10 +30,11 @@ dom1_entry:
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %ss
-    sub $64, %rsp                   /* feature frame for the C model */
+    sub $64, %rsp                   /* 8 x uint32 feature frame for the C model */
     movq $0, 0(%rsp)                /* npf_read_faults + npf_write_faults */
     movq $0, 8(%rsp)                /* lstar_msr_writes + dma_faults */
     movq $0, 16(%rsp)               /* device_class_mismatch + burst_rate_us */
+    movq $0, 24(%rsp)               /* tamper_flag_count + entity_anomaly_score */
     xor %r10, %r10                  /* verdict index */
 .Ld_loop:
     movabs $0x870000, %rbx
@@ -70,6 +76,8 @@ dom1_entry:
     je .Ld_feat_msr
     cmp $5, %r13d                   /* VT-d DMA fault */
     je .Ld_feat_dma
+    cmp $7, %r13d                   /* CR0/CR4 write tamper trap */
+    je .Ld_feat_cr
     jmp .Ld_feat_done
 .Ld_feat_npf:
     test $2, %r9d                   /* exit_info_1 bit1 = write */
@@ -80,15 +88,25 @@ dom1_entry:
     incl 4(%rsp)
     jmp .Ld_feat_done
 .Ld_feat_msr:
-    movabs $0xC0000082, %rax        /* IA32_LSTAR */
-    cmp %rax, %r15
-    jne .Ld_feat_done
     cmp $1, %r9d                    /* is_write */
     jne .Ld_feat_done
-    incl 8(%rsp)
+    movabs $0xC0000082, %rax        /* IA32_LSTAR */
+    cmp %rax, %r15
+    jne .Ld_feat_msr_efer
+    incl 8(%rsp)                    /* lstar_msr_writes++ */
+    incl 24(%rsp)                   /* tamper_flag_count++ */
+    jmp .Ld_feat_done
+.Ld_feat_msr_efer:
+    movabs $0xC0000080, %rax        /* IA32_EFER */
+    cmp %rax, %r15
+    jne .Ld_feat_done
+    incl 24(%rsp)                   /* tamper_flag_count++ */
     jmp .Ld_feat_done
 .Ld_feat_dma:
     incl 12(%rsp)
+    jmp .Ld_feat_done
+.Ld_feat_cr:
+    incl 24(%rsp)                   /* CR0/CR4 tamper trap */
 .Ld_feat_done:
 
     movabs $0x870000, %rbx
@@ -111,11 +129,14 @@ dom1_entry:
 .Ld_finish:
     /* ---- ring drained: publish verdicts + run the AI score ---- */
     movabs $0x870000, %rbx
-    mov 0xE04(%rbx), %eax           /* telemetry_area.burst_rate_us */
+    mov 0xE04(%rbx), %eax           /* telemetry_area.burst_rate_us (raw) */
     mov %eax, 20(%rsp)
     movl $1, 0xC04(%rbx)            /* verdict_area.done = 1 */
     lea .Ld_done(%rip), %rsi
     call .Ld_prints
+
+    mov %rsp, %rdi                  /* bucket burst + derive entity score */
+    call watchdog_ai_finalize_features
 
     lea .Ld_ai_feat(%rip), %rsi
     call .Ld_prints
@@ -141,6 +162,14 @@ dom1_entry:
     call .Ld_prints
     mov 20(%rsp), %eax
     call .Ld_printhex64
+    lea .Ld_ai_f7(%rip), %rsi
+    call .Ld_prints
+    mov 24(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f8(%rip), %rsi
+    call .Ld_prints
+    mov 28(%rsp), %eax
+    call .Ld_printhex64
     lea .Ld_nl(%rip), %rsi
     call .Ld_prints
 
@@ -150,6 +179,9 @@ dom1_entry:
     mov %rsp, %rdi
     call watchdog_ai_score
     mov %eax, %r13d                 /* score 0..1000 (callee-saved r13) */
+    mov %r14d, %edi
+    call watchdog_ai_is_anomalous
+    mov %eax, %r12d                 /* anomalous 0/1 (callee-saved r12) */
 
     lea .Ld_ai_score(%rip), %rsi
     call .Ld_prints
@@ -159,6 +191,14 @@ dom1_entry:
     call .Ld_prints
     mov %r14, %rax
     call .Ld_printhex64
+    lea .Ld_ai_thr(%rip), %rsi
+    call .Ld_prints
+    movslq watchdog_ai_threshold_q12_ro(%rip), %rax
+    call .Ld_printhex64
+    lea .Ld_ai_anom(%rip), %rsi
+    call .Ld_prints
+    mov %r12, %rax
+    call .Ld_printdec
     lea .Ld_ai_note(%rip), %rsi
     call .Ld_prints
 
@@ -330,6 +370,10 @@ dom1_entry:
 .Ld_ai_f4:   .asciz " dma_f=0x"
 .Ld_ai_f5:   .asciz " class_mm=0x"
 .Ld_ai_f6:   .asciz " burst_us=0x"
+.Ld_ai_f7:   .asciz " tamper=0x"
+.Ld_ai_f8:   .asciz " entity=0x"
 .Ld_ai_score:.asciz "[DOM1] AI anomaly score="
 .Ld_ai_logit:.asciz "/1000 logit_q12=0x"
+.Ld_ai_thr:  .asciz " threshold_q12=0x"
+.Ld_ai_anom: .asciz " anomalous="
 .Ld_ai_note: .asciz " (advisory; deterministic policy + SPTM/VT-d authoritative)\n"

@@ -23,6 +23,11 @@
                                       aux = SID | (is_read << 16) */
 #define RING_TYPE_DMA_GRANT_EXPIRED 6u /* device grant TTL expired: gpa = BDF,
                                       reason = device slot, aux = elapsed PM ticks */
+#define RING_TYPE_CR_TRAP       7u /* CR0/CR4 write intercept (tamper attempt):
+                                      reason = SVM exit code (0x10 CR0 / 0x14 CR4;
+                                      QEMU TCG reports 0x10 for both),
+                                      gpa = CR number decoded from ModRM.reg,
+                                      aux = attempted value (exit_info_1) */
 
 struct trap_record {
     uint32_t type;        /* RING_TYPE_* */

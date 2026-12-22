@@ -32,3 +32,6 @@ hypervisor/**/iso/
 
 __pycache__/
 *.pyc
+
+# Downloaded dataset caches (pinned GUIDE CSVs; never committed)
+hypervisor/watchdog/ai/data/.cache/

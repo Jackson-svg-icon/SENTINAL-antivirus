@@ -1,35 +1,297 @@
 {
-  "file": "telemetry.npz",
-  "sha256": "9e4980e22b04fa963426690dacd0dfaef345a8c9144922935cb9a18335a0cdba",
-  "rows": 200000,
+  "dataset": "telemetry.npz",
+  "sha256": "97b9b6f599adc9513fafc57021500eccbc91c0c90d0046e37799ed767955359e",
+  "bytes": 203501,
+  "built_utc": "2026-12-22T06:50:08Z",
+  "builder": "build_dataset.py",
+  "rows": 75000,
   "features": [
     "npf_read_faults",
     "npf_write_faults",
     "lstar_msr_writes",
     "dma_faults",
     "device_class_mismatch",
-    "burst_rate_us"
+    "alert_burst_rate_us",
+    "tamper_flag_count",
+    "entity_anomaly_score"
   ],
-  "benign": 100000,
-  "anomalous": 100000,
-  "seed": 2026,
-  "seed_hex": "0x7ea",
-  "generator": "gen_telemetry.py (synthetic, deterministic, integer-valued features)",
-  "promoted": false,
-  "benign_mean": {
-    "npf_read_faults": 0.06976,
-    "npf_write_faults": 0.02955,
-    "lstar_msr_writes": 0.01056,
-    "dma_faults": 0.02056,
-    "device_class_mismatch": 0.0201,
-    "burst_rate_us": 1717.578613
+  "arrays": {
+    "X": "[75000,8] int32 feature matrix in `features` order",
+    "y": "[75000] int8 binary label (1 malicious/incident, 0 benign)",
+    "source": "[75000] int8 0 = Microsoft GUIDE adapter row, 1 = QEMU Ring -1 trap window",
+    "split": "[75000] int8 0 = train, 1 = val, 2 = test"
   },
-  "anomalous_mean": {
-    "npf_read_faults": 1.93658,
-    "npf_write_faults": 1.69851,
-    "lstar_msr_writes": 0.75119,
-    "dma_faults": 1.40565,
-    "device_class_mismatch": 0.24964,
-    "burst_rate_us": 135.117157
-  }
+  "label_rule": "1 = confirmed malicious/incident (Microsoft GUIDE TruePositive or Ring -1 trap window containing >=1 violation); 0 = benign (GUIDE BenignPositive/FalsePositive or trap window containing no violation)",
+  "combined_split_counts": {
+    "train": {
+      "rows": 53276,
+      "malicious": 26891,
+      "benign": 26385
+    },
+    "val": {
+      "rows": 10979,
+      "malicious": 5337,
+      "benign": 5642
+    },
+    "test": {
+      "rows": 10745,
+      "malicious": 5272,
+      "benign": 5473
+    }
+  },
+  "microsoft_guide": {
+    "repo": "malakfaour/SOC-Intelligence",
+    "pinned_commit": "9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a",
+    "preprocessing_doc": "https://github.com/malakfaour/SOC-Intelligence/blob/9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a/PREPROCESSING_IMPLEMENTATION.md",
+    "upstream_dataset": "Microsoft GUIDE Security Incident Prediction preprocessed shard (44 columns; categoricals frequency-encoded proportions, IDs label-encoded; not the raw multi-GB GUIDE archive)",
+    "source_files": [
+      {
+        "name": "X_train.csv",
+        "url": "https://raw.githubusercontent.com/malakfaour/SOC-Intelligence/9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a/data/processed/v1/X_train.csv",
+        "bytes": 34228727,
+        "rows": 69631,
+        "sha256": "8215882a851de692ffd10d6637604b51f8f9b7dc4c942a746bc2b3e73bf27646"
+      },
+      {
+        "name": "y_train.csv",
+        "url": "https://raw.githubusercontent.com/malakfaour/SOC-Intelligence/9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a/data/processed/v1/y_train.csv",
+        "bytes": 139276,
+        "rows": 69631,
+        "sha256": "aaf7841817a1d43fc53afa50902451a7ee615e95994292c1fd22fe2a67837603"
+      },
+      {
+        "name": "X_val.csv",
+        "url": "https://raw.githubusercontent.com/malakfaour/SOC-Intelligence/9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a/data/processed/v1/X_val.csv",
+        "bytes": 7335264,
+        "rows": 14922,
+        "sha256": "5ae5ac787daf00f807aef1e06ccc4b40ebaf51ad61b790aeeadb63edd3bd212b"
+      },
+      {
+        "name": "y_val.csv",
+        "url": "https://raw.githubusercontent.com/malakfaour/SOC-Intelligence/9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a/data/processed/v1/y_val.csv",
+        "bytes": 29858,
+        "rows": 14922,
+        "sha256": "b647280712735e3b13cf2355986399de9a365e4286c0789ef9991526f4d88766"
+      },
+      {
+        "name": "X_test.csv",
+        "url": "https://raw.githubusercontent.com/malakfaour/SOC-Intelligence/9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a/data/processed/v1/X_test.csv",
+        "bytes": 7336808,
+        "rows": 14922,
+        "sha256": "d79f8bba4932f6662a6e9590c145c752ad711333ddb44836ead47dd8d0dec4b7"
+      },
+      {
+        "name": "y_test.csv",
+        "url": "https://raw.githubusercontent.com/malakfaour/SOC-Intelligence/9fd1cdac17152fe0048fcc68c1d9c53d5c7b892a/data/processed/v1/y_test.csv",
+        "bytes": 29858,
+        "rows": 14922,
+        "sha256": "969de421eee20c227a857c6897123a752000e1f60507bd73203d58427974389b"
+      }
+    ],
+    "label_mapping": {
+      "TP": 2,
+      "BP": 1,
+      "FP": 0
+    },
+    "binary_label": "TruePositive(2) -> 1; BenignPositive(1)+FalsePositive(0) -> 0",
+    "shard_totals": {
+      "rows": 99475,
+      "three_way_counts": {
+        "1": 43024,
+        "0": 21564,
+        "2": 34887
+      },
+      "by_upstream_split": {
+        "train": {
+          "rows": 69631,
+          "malicious": 24421
+        },
+        "val": {
+          "rows": 14922,
+          "malicious": 5233
+        },
+        "test": {
+          "rows": 14922,
+          "malicious": 5233
+        }
+      }
+    },
+    "sampling": {
+      "seed": 2026,
+      "rows": 50000,
+      "malicious": 25000,
+      "benign": 25000,
+      "method": "uniform random sample without replacement from the pooled 99,475-row shard: 25,000 of 34,887 TruePositive rows + 25,000 of 64,588 BP/FP rows; rows shuffled with the seeded RNG"
+    },
+    "split_method": "incident-grouped: hash=(IncidentId*2654435761) mod 2^32; bucket=hash mod 100; train <70, val 70..84, test >=85; every row of an incident stays in the same split",
+    "split_counts": {
+      "train": {
+        "rows": 35776,
+        "malicious": 18141,
+        "benign": 17635
+      },
+      "val": {
+        "rows": 7229,
+        "malicious": 3462,
+        "benign": 3767
+      },
+      "test": {
+        "rows": 6995,
+        "malicious": 3397,
+        "benign": 3598
+      }
+    },
+    "branch_a_inputs": "all zero (no hypervisor trap counters exist in GUIDE rows)",
+    "adapter": {
+      "fit_scope": "fitted on the sampled Microsoft train split only; val/test never used for fitting",
+      "alert_burst_rate_us": {
+        "alerts_in_incident": "count of rows sharing the same IncidentId over the full 99,475-row shard (all three upstream splits); IncidentId 0 is a shared placeholder and is counted like any other value",
+        "raw_us": "1_000_000 // alerts_in_incident (integer microseconds)",
+        "bucket": "watchdog_ai_bucket_burst_us: 0->0; clamp to [1, 2^20]; round down to nearest power of two"
+      },
+      "tamper_flag_count": {
+        "fields": [
+          "OrgId",
+          "IncidentId",
+          "IpAddress",
+          "State",
+          "City",
+          "CountryCode",
+          "AlertTitle",
+          "DetectorId"
+        ],
+        "rule": "count of listed fields equal to 0 (missing/zero critical telemetry)"
+      },
+      "device_class_mismatch": {
+        "fields": [
+          "DeviceId",
+          "DeviceName",
+          "OSFamily",
+          "OSVersion",
+          "RegistryKey",
+          "RegistryValueName",
+          "RegistryValueData",
+          "ApplicationId",
+          "ApplicationName",
+          "NetworkMessageId"
+        ],
+        "rule": "count of listed fields equal to 0 (missing/zero device context)"
+      },
+      "entity_anomaly_score": {
+        "type": "smoothed categorical Naive Bayes logit mapped to 0..1000",
+        "fields": [
+          "AlertTitle",
+          "DetectorId",
+          "Category",
+          "MitreTechniques",
+          "EntityType",
+          "EvidenceRole",
+          "SuspicionLevel",
+          "LastVerdict",
+          "ThreatFamily",
+          "OrgId",
+          "State",
+          "City",
+          "CountryCode",
+          "OSFamily",
+          "OSVersion",
+          "RegistryKey",
+          "RegistryValueName",
+          "RegistryValueData",
+          "ApplicationId",
+          "ApplicationName",
+          "FileName",
+          "FolderPath",
+          "Sha256",
+          "IpAddress",
+          "Url",
+          "DeviceName",
+          "NetworkMessageId",
+          "AccountName",
+          "AccountUpn",
+          "Roles",
+          "ResourceType",
+          "AntispamDirection",
+          "ActionGrouped",
+          "ActionGranular",
+          "Timestamp"
+        ],
+        "alpha": 5.0,
+        "class_probability": "(count(class,value)+alpha) / (N_class + alpha*(distinct_values_in_class+1))",
+        "logit": "sum over fields of log P(v|malicious) - log P(v|benign); no class-prior term",
+        "score": "round(1000 * sigmoid(logit)) clipped to 0..1000",
+        "train_oof": "5-fold out-of-fold within the train split only; folds assigned by incident hash so one incident never spans folds",
+        "val_test": "full-train NB model applied to val and test rows"
+      }
+    }
+  },
+  "qemu_trap_windows": {
+    "trace_file": "qemu_ring_trace.txt",
+    "trace_sha256": "bc4baf5f95de0f7ac8a9b055bb6b4ba5b12a0bd9f5ebdca639486b853012e873",
+    "capture": "one real QEMU 10.2 TCG boot (-machine q35,kernel-irqchip=split -m 512 -accel tcg -cpu EPYC,+svm -device intel-iommu,intremap=on -device edu, OVMF 4M + GRUB-EFI) running the SENTINEL AMD SVM hypervisor with strict VT-d v2; 15 ring records",
+    "trace_records": 15,
+    "violation_rule": "record is a violation if type in {1 NPF, 5 DMA fault, 7 CR0/CR4 trap} or (type 2 MSR intercept with aux==1 write and gpa in {0xC0000082 LSTAR, 0xC0000080 EFER}); probes (type 4) and VMMCALL (type 3) are non-violations",
+    "window_rule": "contiguous window of 1..4 ring records; malicious windows are cyclic and anchored on a randomly chosen violation record; benign windows are uniformly drawn from the 23 distinct contiguous non-violation windows of length 1..4 in the capture",
+    "feature_rule": "counters follow guest2_svm.S ring accumulation; alert_burst_rate_us = log-bucket of the mean ACPI PM-timer delta (3,579,545 Hz) over timed non-probe records in the window (0 if none); entity_anomaly_score = min(1000, 100*npf_read + 100*npf_write + 150*lstar + 200*dma + 25*device_class_mismatch + 100*tamper_flag_count) exactly as watchdog_ai_finalize_features(); device_class_mismatch counts probes whose PCI base class is not 0x06/0x03/0x01",
+    "full_trace_parity_check": {
+      "window": "all 15 records in order",
+      "python_features": [
+        1,
+        1,
+        1,
+        1,
+        3,
+        512,
+        4,
+        1000
+      ],
+      "live_dom1_features": [
+        1,
+        1,
+        1,
+        1,
+        3,
+        512,
+        4,
+        1000
+      ],
+      "match": true
+    },
+    "bootstrap": {
+      "seed": 2043,
+      "rows": 25000,
+      "malicious": 12500,
+      "benign": 12500,
+      "distinct_malicious_windows_possible": 37,
+      "distinct_benign_windows_possible": 23,
+      "method": "sampled with replacement (bootstrap) from ONE 15-record QEMU capture; this is NOT 25,000 independent hardware events"
+    },
+    "split_method": "stratified per class: 8,750 train / 1,875 val / 1,875 test for malicious and for benign windows (seeded permutation)",
+    "split_counts": {
+      "train": {
+        "rows": 17500,
+        "malicious": 8750,
+        "benign": 8750
+      },
+      "val": {
+        "rows": 3750,
+        "malicious": 1875,
+        "benign": 1875
+      },
+      "test": {
+        "rows": 3750,
+        "malicious": 1875,
+        "benign": 1875
+      }
+    }
+  },
+  "promoted": false,
+  "honest_limits": [
+    "Microsoft rows come from a third-party preprocessed GUIDE shard (frequency-encoded categoricals, label-encoded IDs), not raw GUIDE; the 44-column slice was reduced by a deterministic adapter to the 4 Branch B inputs.",
+    "Branch A inputs are all zero for Microsoft rows: the model never sees GUIDE rows with hardware-trap counters.",
+    "entity_anomaly_score for GUIDE rows is an out-of-fold (train) or train-fitted (val/test) Naive-Bayes projection of GUIDE columns, not a live OS telemetry sensor; val/test scores may be optimistic relative to a deployment on unseen distributions.",
+    "Ring -1 trap rows are 25,000 bootstrapped windows drawn from ONE 15-record QEMU TCG capture (37 distinct malicious and 23 distinct benign windows), not independent hardware events; QEMU TCG timing is synthetic.",
+    "The GUIDE shard has mixed-label incidents and uses TP vs BP+FP as the binary target; reported accuracy on this shard is far below 98.5% and must not be presented as meeting that target.",
+    "Dataset is for research/defensive evaluation only; not promoted to production policy. Deterministic VT-d/SPTM/Dom1 device policy remain authoritative."
+  ]
 }

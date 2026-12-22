@@ -127,7 +127,9 @@ static void setup_vmcb(struct vmcb *v, uint64_t guest_rip, uint64_t guest_rsp,
     zero_mem(v, sizeof(*v));
     struct vmcb_control *c = &v->control;
     /* Intercepts: word3 bit28 = MSR_PROT (124), word4 bit0 = VMRUN (128),
-     * word4 bit1 = VMMCALL (129). AMD APM + QEMU TCG require VMRUN intercept. */
+     * word4 bit1 = VMMCALL (129). AMD APM + QEMU TCG require VMRUN intercept.
+     * word0 bits 16/20 = CR0/CR4 write intercepts (tamper traps, ring type 7). */
+    c->intercepts[0] |= (1u << 16) | (1u << 20);
     c->intercepts[3] |= (1u << (124 - 96));
     c->intercepts[4] |= (1u << (128 - 128));
     c->intercepts[4] |= (1u << (129 - 128));
@@ -172,7 +174,8 @@ static int svm_has_nrips;
 
 /* Minimal x86-64 length decoder for the instructions our guests execute that
  * need RIP advancement after an exit: VMMCALL (0F 01 D9), WRMSR/RDMSR
- * (0F 30/32), and MOV r/m, imm (the write into the R+X code page, C6 00 90).
+ * (0F 30/32), MOV CRn, r64 (0F 22 /r, CR0/CR4 tamper traps), and MOV r/m,
+ * imm (the write into the R+X code page, C6 00 90).
  * Real hardware with NRIPS supplies VMCB.next_rip for instruction intercepts;
  * QEMU TCG leaves next_rip/insn_len zero, so decode in that case. NPF is a
  * fault, so its instruction is always decoded. */
@@ -208,6 +211,8 @@ static uint64_t decode_insn_len(uint64_t rip)
         if (op2 == 0x01) return (uint64_t)i + 3; /* group 7 (VMMCALL/VMRUN/...) */
         if (op2 == 0x30 || op2 == 0x32 || op2 == 0x31 || op2 == 0x05 || op2 == 0x07)
             return (uint64_t)i + 2;              /* WRMSR/RDMSR/RDTSC/SYSCALL/SYSRET */
+        if (op2 >= 0x20 && op2 <= 0x23)          /* MOV CRn/DRn, r64: no immediate */
+            return (uint64_t)i + 2 + (uint64_t)modrm_len(&p[i+2]);
         return (uint64_t)i + 3 + (uint64_t)modrm_len(&p[i+2]); /* best effort: 0F op ModRM */
     }
     if (op == 0xC6 || op == 0xC7 || op == 0x80 || op == 0x81 || op == 0x83 ||
@@ -262,14 +267,35 @@ int svm_dispatch(uint64_t guest_rcx)
         uint64_t msr = c->exit_info_2 ? c->exit_info_2 : guest_rcx;
         int is_write = (int)(c->exit_info_1 & 1ULL);
         hv_ring_push(2, code, msr, (uint64_t)is_write, active_vmcb->save.rip);
-        if (msr == 0xC0000082ULL && is_write) {
+        if (is_write && msr == 0xC0000082ULL) {
             serial_puts("[PASS] WRMSR to IA32_LSTAR trapped via MSR bitmap (suppressed)\n");
+            svm_advance_rip(1);
+            return 0;
+        }
+        if (is_write && msr == 0xC0000080ULL) {
+            serial_puts("[PASS] WRMSR to IA32_EFER tamper trapped via MSR bitmap (suppressed)\n");
             svm_advance_rip(1);
             return 0;
         }
         serial_puts("[FAIL] unexpected MSR intercept msr=");
         serial_print_hex("", msr); serial_puts("\n");
         return 1;
+    }
+    if (code == SVM_EXITCODE_CR0_WRITE || code == SVM_EXITCODE_CR4_WRITE) {
+        /* Tamper attempt intercepted before it can change guest control
+           registers; suppress the write and advance past the MOV CRn.
+           Recover the CR number from ModRM.reg of the faulting 0F 22 /r
+           instruction so the ring record is correct for any exit code. */
+        uint64_t crn = (code == SVM_EXITCODE_CR4_WRITE) ? 4ULL : 0ULL;
+        const uint8_t *insn = (const uint8_t *)(uintptr_t)active_vmcb->save.rip;
+        if (insn[0] == 0x0F && insn[1] == 0x22) crn = (uint64_t)((insn[2] >> 3) & 7);
+        hv_ring_push(RING_TYPE_CR_TRAP, code, crn, c->exit_info_1, active_vmcb->save.rip);
+        if (crn == 0) serial_puts("[PASS] CR0 write tamper trapped (suppressed)\n");
+        else if (crn == 4) serial_puts("[PASS] CR4 write tamper trapped (suppressed)\n");
+        else serial_puts("[PASS] CR write tamper trapped (suppressed)\n");
+        serial_print_hex("  attempted_val=", c->exit_info_1); serial_puts("\n");
+        svm_advance_rip(1);
+        return 0;
     }
     if (code == SVM_EXITCODE_NPF) {
         uint64_t gpa = c->exit_info_2;
@@ -333,7 +359,8 @@ void svm_main(uint64_t cr0_adj, uint64_t cr4_adj)
        (matches QEMU svm_helper: t0=(8192+0x82)*2, byte=t0/8, bit=(1<<1)<<(t0%8)). */
     zero_mem(msrpm_pages, sizeof(msrpm_pages));
     zero_mem(iopm_pages, sizeof(iopm_pages));
-    msrpm_pages[0x820] |= (uint8_t)(1u << 5);
+    msrpm_pages[0x820] |= (uint8_t)(1u << 5); /* LSTAR write */
+    msrpm_pages[0x820] |= (uint8_t)(1u << 1); /* IA32_EFER (0xC0000080) write */
 
     build_guest_tables();
     build_npt();

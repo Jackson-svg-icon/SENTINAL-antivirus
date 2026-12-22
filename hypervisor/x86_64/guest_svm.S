@@ -1,7 +1,8 @@
 /* SVM guest payload (Ring 0, EL? no—CPL0 guest under NPT, MMU off in guest:
  * guest CR3 identity tables loaded by HV, but guest executes via NPT).
- * Self-contained: COM1 print, VMMCALL, WRMSR LSTAR trap, write to RX code
- * page (NPF write), read of HV RAM (NPF read). SVM VMMCALL = 0F 01 D9. */
+ * Self-contained: COM1 print, VMMCALL, WRMSR LSTAR trap, WRMSR EFER trap,
+ * CR0/CR4 write tamper traps, write to RX code page (NPF write), read of HV
+ * RAM (NPF read). SVM VMMCALL = 0F 01 D9. */
     .section .guest, "ax"
     .code64
     .global guest_entry
@@ -16,6 +17,20 @@ guest_entry:
     mov $0x41414141, %eax
     xor %edx, %edx
     wrmsr
+    /* EFER tamper attempt: try to clear LME/LMA/NXE (MSR bitmap trap). */
+    mov $0xC0000080, %ecx
+    mov $0x1000, %eax
+    xor %edx, %edx
+    wrmsr
+    /* CR0 tamper attempt: try to clear CR0.WP (CR0 write intercept). */
+    mov %cr0, %rax
+    movabs $0xFFFFFFFFFFFEFFFF, %rdx
+    and %rdx, %rax
+    mov %rax, %cr0
+    /* CR4 tamper attempt: try to set CR4.SMEP (CR4 write intercept). */
+    mov %cr4, %rax
+    bts $20, %rax
+    mov %rax, %cr4
     movabs $0x800000, %rax
     movb $0x90, (%rax)
     movabs $0x100000, %rax

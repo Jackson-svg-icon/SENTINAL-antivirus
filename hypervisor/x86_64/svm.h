@@ -92,6 +92,8 @@ struct vmcb {
 /* Exit codes (AMD APM). */
 #define SVM_EXITCODE_VMMCALL      0x81ULL
 #define SVM_EXITCODE_MSR          0x7CULL
+#define SVM_EXITCODE_CR0_WRITE    0x10ULL
+#define SVM_EXITCODE_CR4_WRITE    0x14ULL
 #define SVM_EXITCODE_NPF          0x400ULL
 
 #define MSR_VM_HSAVE_PA           0xC0010117u

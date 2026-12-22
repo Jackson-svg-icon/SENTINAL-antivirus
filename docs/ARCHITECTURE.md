@@ -12,8 +12,8 @@ describes that, and where the archived prototype fits historically.
 
 | Layer | Where | Status |
 |---|---|---|
-| L0 hypervisor (HV) | VMX root operation (x86) / EL2 (ARM) | **Built**: x86_64 code-complete (M1–M3), ARM64 verified in QEMU TCG (M3 Dom1 + M4) |
-| Dom1 watchdog | Second guest domain, own EPT/stage-2, raw ring buffer | **Built**: ARM verified; x86 code-complete |
+| L0 hypervisor (HV) | VMX root operation (x86) / EL2 (ARM) | **Built**: x86_64 Intel VMX code-complete (unverified here); AMD SVM path verified in QEMU TCG (M1–M3 + strict VT-d + Dom1 AI); ARM64 verified in QEMU TCG (M3 Dom1 + M4) |
+| Dom1 watchdog | Second guest domain, own EPT/stage-2, raw ring buffer, advisory integer AI | **Built**: ARM verified; x86 SVM verified in QEMU TCG |
 | Main guest (Dom0 payload) | EL1 / VMX non-root Ring-0 payload in QEMU tests | Test payloads in `guest.S` |
 | Windows in-guest sensor (former Tier 1) | Windows user mode | **Archived** (`archive/host-sim/`); a future Windows guest agent can feed a real HV, but is not the HV |
 | macOS host companion (former Tier 2) | Swift/VZ | Archived with the prototype (`archive/host-sim/` had the C# host; Swift sketch in `host-companion/`) — superseded by the bare-metal HV |
@@ -37,8 +37,10 @@ code fault in hardware and are reported to Dom1.
 
 **Verification status:** boots to VMXON on the dev PC; VMXON is denied by the
 Hyper-V L0 feature-control lock (see `hypervisor/README-x86.md` for the measured
-evidence). M1–M3 PASS lines are expected on a bare-metal KVM host and are **not
-claimed** until that run exists.
+evidence). The Intel VMX M1–M3 PASS lines are expected on a bare-metal KVM host
+and are **not claimed** until that run exists. The AMD SVM path (`svm.c`,
+`-cpu EPYC,+svm`) **is verified in QEMU TCG** for M1–M3, strict per-device VT-d
+and the Dom1 AI (transcript in `hypervisor/README-x86.md`).
 
 ## ARM64 (hypervisor/arm64) — M4 + Dom1, verified in QEMU TCG
 
@@ -58,19 +60,35 @@ claimed** until that run exists.
 
 Policy in the HV: guest mappings are the fence — device DMA from a guest domain
 can only reach pages its stage-2/EPT maps, and HV RAM / locked code are unmapped
-or read-only there, so DMA to them faults in hardware. On x86 targets this pairs
-with QEMU's `intel-iommu` (VT-d) and on ARM with `smmuv3` when devices are passed
-through; the hypervisor itself contains no device drivers, no USB stack, and no
-NIC — devices are assigned by the platform/QEMU, and Dom1 is the reporting domain.
-(Former user-mode "DMA mediation/quarantine simulators" are archived; they were
-policy mock-ups, not enforcement.)
+or read-only there, so DMA to them faults in hardware. On x86 the hypervisor
+includes an Intel VT-d driver (`x86_64/vtd.c`): PCI bus-0 probe, one empty
+staging second-level domain per device (unique DID, default-deny), real FRCD
+fault decode → revoke + PCI block + ring record, explicit 4 KiB per-device
+grants after Dom1's deterministic verdict, and 2 s grant TTL expiry. Verified
+in QEMU TCG with `-device intel-iommu,intremap=on` (a verification model of
+VT-d, not silicon). AMD-Vi and ARM SMMUv3 drivers are not implemented yet; the
+hypervisor contains no USB/NIC/storage stacks, and devices are assigned by the
+platform/QEMU while Dom1 is the reporting/policy-verdict domain. (Former
+user-mode "DMA mediation/quarantine simulators" are archived; they were policy
+mock-ups, not enforcement.)
 
 ## AI
 
-No ML in the hypervisor (TCB rule). The archived trainers/synthetic weights remain
-in `archive/host-sim/tools/` for the former sensor-research thread only; they make
-no claims about the HV. Any future AI belongs in a Dom1-adjacent *non-HV* component
-consuming trap records — explicitly out of the HV TCB.
+The hypervisor core has no ML libraries (TCB rule). The Dom1 watchdog payload
+runs a freestanding integer neural scorer (`watchdog/ai/watchdog_ai.c` +
+`watchdog_weights.h`, 1,465 parameters: Branch A hardware-trap expert 4→20→14,
+Branch B OS/Microsoft telemetry expert 4→24→14, fusion 28→20→1; Q20 first
+layers, Q12 deeper layers, 257-entry sigmoid LUT, int64 accumulators, `-mno-sse`,
+zero libc). It is trained on 50,000 rows from a pinned preprocessed Microsoft
+GUIDE shard blended with 25,000 Ring -1 trap windows bootstrapped from one
+15-record QEMU TCG capture. It only emits an advisory `ai_score`/logit — it
+never blocks, grants, or rewrites permissions; deterministic Dom1 device policy
+and VT-d/SPTM enforcement remain authoritative. Verified in QEMU TCG with
+228/228 bit-exact C/Python parity and ~0.97–1.1 µs/call host latency (last run:
+1.031 µs logit / 1.108 µs score over 1,000,000 calls); real GUIDE
+held-out test accuracy is 79.27% at 0.278% FPR, so the ≥98.5% accuracy target
+is explicitly **unmet** and the model is **not promoted** (`promoted: false`).
+Details, metrics and honest limits are in `hypervisor/README-x86.md` Part 3.
 
 ## Prior art
 

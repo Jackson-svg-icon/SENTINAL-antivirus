@@ -1,0 +1,36 @@
+# SENTINEL Ring -1 trap trace captured from ONE real QEMU TCG boot (2026-12-21):
+#   qemu-system-x86_64 (QEMU 10.2) -machine q35,kernel-irqchip=split -m 512 -accel tcg -cpu EPYC,+svm
+#   -drive if=pflash,...OVMF_CODE_4M.fd ... -device intel-iommu,intremap=on -device edu
+#   -cdrom svm-efi.iso -boot d (OVMF 4M + GRUB-EFI; kernel_svm.elf: AMD SVM VMRUN + NPT, strict VT-d v2)
+# Record types: 1 NPF violation, 2 MSR intercept, 3 VMMCALL, 4 PCI device probe,
+#               5 VT-d DMA fault, 6 grant expiry (not in this pre-Dom1 trace), 7 CR write trap.
+# Layout of this capture (15 records):
+#   seq 1-7   PCI device probes discovered before Dom0 (type 4)
+#   seq 8     edu DMA fault, iova 0xdead000 (type 5, produced by the pre-Dom0 VT-d self-test)
+#   seq 9     VMMCALL hypercall 1 (type 3)
+#   seq 10    WRMSR IA32_LSTAR (type 2)
+#   seq 11    WRMSR IA32_EFER (type 2)
+#   seq 12    CR0 write tamper attempt (type 7, reason 0x10, gpa 0 = CR0)
+#   seq 13    CR4 write tamper attempt (type 7, reason 0x14, gpa 4 = CR4)
+#   seq 14    NPF write to R+X payload code at 0x800000 (type 1)
+#   seq 15    NPF read of hidden hypervisor RAM at 0x100000 (type 1)
+# dt_ticks is the ACPI PM-timer delta (3.579545 MHz, 24-bit) from the previous timed
+# record; 0 for probes and the first timed record.
+# Raw hypervisor telemetry line from the same boot:
+#   [HV] telemetry trap_count=0x8 burst_rate_us=0x244 pm_port=0x608
+[HV] TRACE seq=0x1 type=0x4 reason=0x808629c0 gpa=0x0 aux=0x6000000 dt_ticks=0x0
+[HV] TRACE seq=0x2 type=0x4 reason=0x12341111 gpa=0x8 aux=0x3000002 dt_ticks=0x0
+[HV] TRACE seq=0x3 type=0x4 reason=0x808610d3 gpa=0x10 aux=0x2000000 dt_ticks=0x0
+[HV] TRACE seq=0x4 type=0x4 reason=0x123411e8 gpa=0x18 aux=0xff0010 dt_ticks=0x0
+[HV] TRACE seq=0x5 type=0x4 reason=0x80862918 gpa=0xf8 aux=0x6010002 dt_ticks=0x0
+[HV] TRACE seq=0x6 type=0x4 reason=0x80862922 gpa=0xfa aux=0x1060102 dt_ticks=0x0
+[HV] TRACE seq=0x7 type=0x4 reason=0x80862930 gpa=0xfb aux=0xc050002 dt_ticks=0x0
+[HV] TRACE seq=0x8 type=0x5 reason=0x6 gpa=0xdead000 aux=0x10018 dt_ticks=0x0
+[HV] TRACE seq=0x9 type=0x3 reason=0x81 gpa=0x0 aux=0x1 dt_ticks=0x1efa
+[HV] TRACE seq=0xa type=0x2 reason=0x7c gpa=0xc0000082 aux=0x1 dt_ticks=0x515
+[HV] TRACE seq=0xb type=0x2 reason=0x7c gpa=0xc0000080 aux=0x1 dt_ticks=0x286
+[HV] TRACE seq=0xc type=0x7 reason=0x10 gpa=0x0 aux=0x0 dt_ticks=0x47f
+[HV] TRACE seq=0xd type=0x7 reason=0x14 gpa=0x4 aux=0x0 dt_ticks=0x382
+[HV] TRACE seq=0xe type=0x1 reason=0x400 gpa=0x800000 aux=0x100000007 dt_ticks=0x470
+[HV] TRACE seq=0xf type=0x1 reason=0x400 gpa=0x100000 aux=0x100000004 dt_ticks=0x5d1
+[HV] TRACE_END count=0xf
