@@ -10,7 +10,9 @@ trap ring (`common/ringbuf.h`). <5 kLoC of hypervisor code; no USB/NIC/FS stacks
 
 | Milestone | Target | Status |
 |---|---|---|
-| M1: Multiboot2→Long Mode→VMXON→self-protection→EPT hides HV RAM→guest VMCALL + EPT-violation trap | x86_64 | **Code complete; boots to VMXON on dev PC. Blocked there by environment** — Hyper-V (L0) presents `IA32_FEATURE_CONTROL` locked with VMX-outside-SMX=0 (`0x100005`) to every nested level, so VMXON is denied below our code (evidence in `README-x86.md`). Needs a bare-metal KVM host (or non-Hyper-V QEMU host) to execute. |
+| M1: Multiboot2→Long Mode→VMXON→self-protection→EPT hides HV RAM→guest VMCALL + EPT-violation trap | x86_64 | **Code complete; boots to VMXON on dev PC. Blocked there by environment** — Hyper-V (L0) presents `IA32_FEATURE_CONTROL` locked with VMX-outside-SMX=0 (`0x100005`) to every nested level, so VMXON is denied below our code (evidence in `README-x86.md`). QEMU TCG also cannot substitute: it masks the VMX CPUID bit entirely (`TCG doesn't support requested feature: CPUID.ECX.vmx`, measured on QEMU 10.2 + 11.2). Needs a bare-metal KVM host to execute. |
+| M2b: VT-d driver (DMAR discovery, root table, GCMD.TE enable, default-deny) | x86_64 | **Verified init on q35** (`-device intel-iommu`): `[PASS] VT-d enabled (GCMD.TE=1, root table programmed, default-deny)` — runs pre-VMXON in the hypervisor itself |
+| SPTM ownership engine (`common/sptm.c`) | both | **Built + wired**: frame states marked by EPT/stage-2 builders on both arches; trap handlers consult it (`sptm_state=HV_PRIVATE` on ARM serial) |
 | M2: 4K EPT locked RX code pages + MSR-bitmap trap on WRMSR IA32_LSTAR + EPT write-violation | x86_64 | Code complete (same verification caveat as M1) |
 | M3: Dom1 watchdog domain, separate EPTP, raw ring buffer | x86_64 + ARM64 | **ARM64: verified in QEMU TCG** (below). x86: code complete, same caveat |
 | M4: ARM64 EL2 port (VTTBR stage-2, SCTLR_EL2.WXN, HVC + stage-2 fault traps) | ARM64 | **Verified in QEMU TCG** (`qemu-system-aarch64 -machine virt,virtualization=on -cpu cortex-a76`) |

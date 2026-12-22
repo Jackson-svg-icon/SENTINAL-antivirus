@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include "uart.h"
 #include "../common/ringbuf.h"
+#include "../common/sptm.h"
 
 /* SENTINEL Core ARM64 - Milestone 4: EL2 hypervisor in QEMU (virt,virtualization=on).
  * EL2 stage-1 identity tables (kernel RO+X, SCTLR_EL2.WXN=1) + stage-2 tables hiding
@@ -175,6 +176,12 @@ static void build_tables(void){
             s2b[i]=s2_block(base_b,MEM_NORMAL_WB,1,1,1); /* RAM: RW, XN */
         }
     }
+
+    /* SPTM ownership marks mirroring the stage-2 built above. */
+    sptm_set_range(RAM_BASE, HV_END - RAM_BASE, SPTM_HV_PRIVATE);
+    sptm_set_range(0x42000000ULL, 0x200000ULL, SPTM_DOM0_KERNEL_RX);
+    sptm_set_range(0x43000000ULL, 0x100000ULL, SPTM_DOM0_DATA);
+    sptm_set_range((uint64_t)(uintptr_t)&trap_ring, 4096, SPTM_DOM1_BOT_PRIVATE);
 }
 
 static void hang(void);
@@ -201,6 +208,8 @@ void el2_sync_from_lower(uint64_t esr, uint64_t far, uint64_t elr)
     }
     if (ec == 0x24) { /* Data abort from lower EL */
         ring_push(1, ec, far, esr);
+        { enum sptm_state st; sptm_check_access(far, 1, 0, &st);
+          uart_puts("  sptm_state="); uart_puts(sptm_state_name(st)); uart_puts("\n"); }
         uart_puts("[PASS] Stage-2 fault trapped (guest access outside owned RAM)\n");
         uart_print_hex("  far_el2=", far); uart_puts("\n");
         uart_print_hex("  esr_el2=", esr); uart_puts("\n");
@@ -240,6 +249,7 @@ void kmain(void)
     uint64_t cur = (MRS_CURR_EL() >> 2) & 3;
     if (cur != 2) { uart_puts("[FAIL] not at EL2\n"); hang(); }
     uart_puts("[PASS] running at EL2\n");
+    sptm_init();
     uart_print_hex("hv=", (uint64_t)(uintptr_t)&__hv_start); uart_puts("\n");
     uart_print_hex("guest=", (uint64_t)(uintptr_t)&__guest_start); uart_puts("\n");
 

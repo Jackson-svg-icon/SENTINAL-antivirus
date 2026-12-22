@@ -61,3 +61,30 @@ ARM64 path does in TCG. Expected first-run serial (bare-metal KVM):
 
 Until that run exists, x86 M1–M3 are **code-complete but not verified** — unlike
 ARM64 M3/M4, which are verified in QEMU TCG today (see `README.md`).
+
+## TCG check (measured 2026-12-21, for the record)
+
+`qemu-system-x86_64 -accel tcg -cpu Skylake-Server,+vmx` (QEMU 10.2 WSL and 11.2
+Windows builds) both warn `TCG doesn't support requested feature: CPUID.ECX.vmx`
+and clear the bit — TCG has no VT-x implementation in these builds, so TCG cannot
+be used to verify M1–M3 here. `-cpu max,+vmx` behaves identically.
+
+## VT-d (verified on q35, pre-VMXON)
+
+`vtd.c` runs before VMXON in the hypervisor, so it is verifiable even while VMXON
+is blocked. On q35 + OVMF + `-device intel-iommu,intremap=on` under KVM:
+
+```
+vtd_cap=0x80d2008c222f0606
+vtd_ecap=0xf00f5a
+vtd_base=0xfed90000
+[PASS] VT-d enabled (GCMD.TE=1, root table programmed, default-deny)
+[PASS] VT-d DMA fence armed (default-deny)
+```
+DMAR is discovered via fw_cfg/RAM ACPI scan (PVH boot has no BIOS to copy tables
+into RAM — fw_cfg `etc/acpi/rsdp` is the firmware-independent source). Root and
+context tables live in HV_PRIVATE pages (SPTM-marked); `vtd_quarantine_device()`
+zeroes a device's context entry for Dom1-triggered quarantine.
+Boot path note: q35 CD boot doesn't reach GRUB in these QEMU builds; the working
+q35 path is PVH `-kernel` (ELF note type 18, desc[0]=entry32 — see `pvh.S`) or
+OVMF+GRUB-EFI ISO. `make run` uses PVH `-kernel`.

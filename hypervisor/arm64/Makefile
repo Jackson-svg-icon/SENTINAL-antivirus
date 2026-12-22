@@ -6,7 +6,8 @@ OBJCOPY := aarch64-linux-gnu-objcopy
 CFLAGS  := -ffreestanding -nostdlib -nostartfiles -march=armv8.2-a -mgeneral-regs-only \
            -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -O2
 LDFLAGS := -T linker.ld -nostdlib -static --no-relax
-OBJS    := boot.o main.o uart.o guest.o dom1.o
+OBJS    := boot.o main.o uart.o guest.o dom1.o sptm.o
+VPATH   := ../common
 QEMU_BIN ?= qemu-system-aarch64
 TIMEOUT ?= 10
 

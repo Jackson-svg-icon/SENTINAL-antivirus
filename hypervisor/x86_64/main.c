@@ -2,7 +2,9 @@
 #include <stddef.h>
 #include "serial.h"
 #include "vmx.h"
+#include "vtd.h"
 #include "../common/ringbuf.h"
+#include "../common/sptm.h"
 
 /* SENTINEL Core x86_64 - Milestone 1: Multiboot2 -> Long Mode -> VMXON -> self-protection
  * (CR0.WP + EFER.NXE, hypervisor text RO in host tables) -> EPT hides hypervisor RAM ->
@@ -56,6 +58,7 @@ static uint64_t phys_of(const void *p){ return (uint64_t)(uintptr_t)p; }
 static uint8_t host_pml4[4096] __attribute__((aligned(4096)));
 static uint8_t host_pdpt[4096] __attribute__((aligned(4096)));
 static uint8_t host_pd[4096] __attribute__((aligned(4096)));
+static uint8_t host_pd3[4096] __attribute__((aligned(4096))); /* 3..4 GiB (VT-d MMIO at 0xFED90000) */
 static uint8_t host_pt[8][4096] __attribute__((aligned(4096)));
 
 /* Guest page tables (guest CR3): identity 0..16 MiB, 2 MiB pages. */
@@ -123,6 +126,11 @@ static void build_host_tables(void){
         }
     }
     for (int i=8;i<512;i++) pd[i] = NX | ((uint64_t)i<<21) | 0x83ULL; /* 16 MiB..1 GiB large, RW NX */
+    /* 3..4 GiB large pages (VT-d/MMIO hole): PDPT[3] -> host_pd3. */
+    memset(host_pd3,0,sizeof(host_pd3));
+    pdpt[3] = phys_of(host_pd3) | 0x7ULL;
+    uint64_t *pd3=(uint64_t*)host_pd3;
+    for (int i=0;i<512;i++) pd3[i] = NX | (0xC0000000ULL+((uint64_t)i<<21)) | 0x83ULL;
 }
 
 static int host_text_is_readonly(void){
@@ -169,6 +177,12 @@ static void build_ept_m1(void){
        +0x400 (MSRs 0..0x1FFF) and +0xC00 (0xC0000000..). */
     memset(msr_bitmap,0,sizeof(msr_bitmap));
     msr_bitmap[0xC00 + (0x82>>3)] |= (uint8_t)(1u << (0x82 & 7));
+
+    /* SPTM ownership marks mirroring the EPT built above. */
+    sptm_set_range(0x100000ULL, 0x700000ULL, SPTM_HV_PRIVATE);        /* HV RAM */
+    sptm_set_range(0x800000ULL, 0x10000ULL, SPTM_DOM0_KERNEL_RX);     /* payload code */
+    sptm_set_range(0x810000ULL, 0x7F0000ULL, SPTM_DOM0_DATA);         /* guest data */
+    sptm_set_range((uint64_t)(uintptr_t)&trap_ring, 4096, SPTM_DOM1_BOT_PRIVATE);
 }
 
 struct guest_regs { uint64_t r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rbx,rdx,rcx,rax; };
@@ -185,6 +199,7 @@ int vmexit_dispatch(struct guest_regs *r){
         if (vmw(VMCS_GUEST_RIP, rip + ilen, "guest_rip_advance")!=0) return 1;
         return 0; /* resume */
     }
+    if (vtd_present()) vtd_poll_faults();
     if (reason == EXIT_REASON_MSR_WRITE){
         /* Exit qualification = MSR index. Suppress the write (do not relay to hardware). */
         ring_push(2, reason, qual, 0, rip);
@@ -195,6 +210,10 @@ int vmexit_dispatch(struct guest_regs *r){
     }
     if (reason == EXIT_REASON_EPT_VIOLATION){
         uint64_t gpa = vmr(VMCS_GUEST_PHYSICAL_ADDR);
+        enum sptm_state st;
+        sptm_check_access(gpa, (qual & 0x2ULL) ? 1 : 0, 0, &st);
+        serial_print_hex("  sptm_state=", (uint64_t)st); serial_puts(" (");
+        serial_puts(sptm_state_name(st)); serial_puts(")\n");
         ring_push(1, reason, gpa, qual, rip);
         if (qual & 0x2ULL) { /* write attempt */
             serial_puts("[PASS] EPT write-violation on locked R+X code page trapped\n");
@@ -381,6 +400,7 @@ static uint64_t make_desc(uint32_t base, uint32_t limit, uint8_t access, uint8_t
 void kmain(void){
     serial_init();
     install_host_idt();
+    sptm_init();
     serial_puts("[SENTINEL] x86_64 hypervisor starting (Multiboot2, Long Mode)\n");
     serial_print_hex("hv_start=", (uint64_t)(uintptr_t)&__hv_start);
     serial_puts("\n");
@@ -425,6 +445,9 @@ void kmain(void){
     else
         serial_puts("[FAIL] self-protection check\n");
 
+    /* VT-d DMA fence init (runs pre-VMXON; verifiable even where nested VMX is blocked). */
+    { int vr = vtd_init(); if (vr == 0) serial_puts("[PASS] VT-d DMA fence armed (default-deny)\n"); }
+
     /* VMX enable: feature control + CR0/CR4 fixed bits, then VMXON. */
     uint64_t feat = rdmsr(0x3A);
     serial_print_hex("featctl_before=", feat); serial_puts("\n");
@@ -458,10 +481,16 @@ void kmain(void){
     serial_puts("[CHK] CR4 adjusted (VMXE set)\n");
 
     memset(vmxon_region,0,sizeof(vmxon_region));
-    *(uint32_t*)vmxon_region = (uint32_t)rdmsr(0x480);
+    *(uint32_t*)vmxon_region = (uint32_t)(rdmsr(0x480) & 0x7FFFFFFFULL); /* revision id, bit31=0 */
     serial_print_hex("cr0_fixed0=", rdmsr(0x486)); serial_puts("\n");
     serial_print_hex("cr0_fixed1=", rdmsr(0x487)); serial_puts("\n");
     serial_print_hex("vmx_basic=", rdmsr(0x480)); serial_puts("\n");
+    serial_print_hex("vmxon_phys=", phys_of(vmxon_region)); serial_puts("\n");
+    serial_print_hex("vmxon_revision=", *(uint32_t*)vmxon_region); serial_puts("\n");
+    if ((phys_of(vmxon_region) & 0xFFFULL) == 0)
+        serial_puts("[PASS] vmxon_phys 4KB-aligned\n");
+    else
+        serial_puts("[FAIL] vmxon_phys NOT 4KB-aligned\n");
     serial_print_hex("cr4_fixed0=", rdmsr(0x488)); serial_puts("\n");
     serial_print_hex("cr4_fixed1=", rdmsr(0x489)); serial_puts("\n");
     serial_puts("[CHK] issuing VMXON\n");

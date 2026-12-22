@@ -7,7 +7,8 @@ LD      := ld
 CFLAGS  := -ffreestanding -nostdlib -nostartfiles -m64 -mno-red-zone -mno-sse -mno-mmx -mno-avx \
            -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -O2 -I../common
 LDFLAGS := -T linker.ld -nostdlib -static --no-relax
-OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o
+OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o vtd.o sptm.o pvh.o
+VPATH   := ../common
 QEMU_BIN ?= qemu-system-x86_64
 QEMU_LDIR ?= $(HOME)/qemu-root/usr/share/qemu
 GRUB_MKRESCUE ?= grub-mkrescue
@@ -36,10 +37,11 @@ sentinel.iso: kernel.elf grub.cfg
 # locked with VMX-outside-SMX disabled, so VMXON is denied by the L0 hypervisor
 # there regardless of code (see README-x86.md). The LD_PRELOAD shim only fixes
 # KVM's own copy; it cannot override the hardware lock.
-run: sentinel.iso
+run: kernel.elf
 	LD_LIBRARY_PATH=$(HOME)/qemu-root/usr/lib/x86_64-linux-gnu:$(HOME)/qemu-root/lib/x86_64-linux-gnu \
-	timeout $(TIMEOUT) $(QEMU_BIN) -L $(QEMU_LDIR) -m 128 -accel kvm -cpu host \
-	  -cdrom sentinel.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
+	timeout $(TIMEOUT) $(QEMU_BIN) -L $(QEMU_LDIR) -machine q35,kernel-irqchip=split -m 128 -accel kvm -cpu host \
+	  -device intel-iommu,intremap=on \
+	  -kernel kernel.elf -display none -serial mon:stdio -monitor none -no-reboot || true
 
 clean:
 	rm -rf iso *.o kernel.elf sentinel.iso

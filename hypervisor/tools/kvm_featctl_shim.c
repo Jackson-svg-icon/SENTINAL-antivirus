@@ -43,7 +43,8 @@ int __ioctl_shim(int fd, unsigned long request, ...)
 
     if (request == KVM_SET_MSRS && arg) {
         struct kvm_msrs *m = (struct kvm_msrs *)arg;
-        for (uint32_t i = 0; i < m->nmsrs; i++)
+        /* Only patch the full-list put (after CPUID set); reset put_one left alone. */
+        for (uint32_t i = 0; m->nmsrs > 1 && i < m->nmsrs; i++)
             if (m->entries[i].index == MSR_IA32_FEATURE_CONTROL) {
                 char b[80];
                 int n = snprintf(b, sizeof(b), "[shim] SET featctl 0x%lx -> 0x3 (entry %u/%u)\n",
@@ -54,11 +55,8 @@ int __ioctl_shim(int fd, unsigned long request, ...)
 #endif
             }
     } else if (request == KVM_SET_ONE_MSRS && arg) {
-        struct kvm_msr_entry *e = (struct kvm_msr_entry *)arg;
-#ifndef SHIM_LOGONLY
-        if (e->index == MSR_IA32_FEATURE_CONTROL)
-            e->data = 0x3ULL; /* LOCK | VMX_ENABLED_OUTSIDE_SMX */
-#endif
+        /* Intentionally untouched: reset put_one path. */
+        (void)arg;
     }
     return real_ioctl(fd, request, arg);
 }
