@@ -177,11 +177,18 @@ static void build_tables(void){
         }
     }
 
-    /* SPTM ownership marks mirroring the stage-2 built above. */
-    sptm_set_range(RAM_BASE, HV_END - RAM_BASE, SPTM_HV_PRIVATE);
-    sptm_set_range(0x42000000ULL, 0x200000ULL, SPTM_DOM0_KERNEL_RX);
-    sptm_set_range(0x43000000ULL, 0x100000ULL, SPTM_DOM0_DATA);
-    sptm_set_range((uint64_t)(uintptr_t)&trap_ring, 4096, SPTM_DOM1_BOT_PRIVATE);
+    /* SPTM ownership marks mirroring the stage-2 built above. HV RAM is
+       HV_PRIVATE with the trap-ring frame carved out as AI_PRIVATE. */
+    {
+        uint64_t ring_pa = (uint64_t)(uintptr_t)&trap_ring & ~0xFFFULL;
+        if (ring_pa > RAM_BASE)
+            sptm_set_range(RAM_BASE, ring_pa - RAM_BASE, SPTM_HV_PRIVATE);
+        sptm_set_range(ring_pa, 4096, SPTM_AI_PRIVATE);
+        if (ring_pa + 4096 < HV_END)
+            sptm_set_range(ring_pa + 4096, HV_END - (ring_pa + 4096), SPTM_HV_PRIVATE);
+    }
+    sptm_set_range(0x42000000ULL, 0x200000ULL, SPTM_GUEST_CODE);
+    sptm_set_range(0x43000000ULL, 0x100000ULL, SPTM_GUEST_DATA);
 }
 
 static void hang(void);

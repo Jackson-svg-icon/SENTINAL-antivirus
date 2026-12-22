@@ -30,12 +30,12 @@ static uint16_t pm_port;
 static int pm_probed;
 static uint32_t pm_first, pm_last, trap_timed;
 static uint32_t trap_ts_ticks[RINGBUF_CAPACITY]; /* PM ticks per ring slot (0 = untimed probe) */
-static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
+static void ring_push_ex(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip, int timed){
     struct trap_record rec = { .type=type, .reason=(uint32_t)reason, .gpa=gpa, .guest_rip=rip, .aux=aux, .seq=++trap_seq };
     uint32_t slot = trap_ring.head;
     if (ring_try_push(&trap_ring, &rec) != 0) return;
     trap_ts_ticks[slot] = 0;
-    if (type != RING_TYPE_DEVICE_PROBE) {
+    if (timed && type != RING_TYPE_DEVICE_PROBE) {
         if (!pm_probed) { pm_port = acpi_pm_timer_port(); pm_probed = 1; }
         if (pm_port) {
             uint32_t now = acpi_pm_timer_read(pm_port);
@@ -46,8 +46,17 @@ static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux
         }
     }
 }
+static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
+    ring_push_ex(type, reason, gpa, aux, rip, 1);
+}
 void hv_ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
     ring_push(type, reason, gpa, aux, rip);
+}
+/* Push a record into the ring without including it in the Dom0 burst-timing
+ * window (used for the post-Dom0 SPTM PT-write probe guest's self-test trap,
+ * which is a deliberate hypervisor probe, not Dom0 guest telemetry). */
+void hv_ring_push_untimed(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
+    ring_push_ex(type, reason, gpa, aux, rip, 0);
 }
 
 /* Compute the Dom0 trap-burst timing and publish it to Dom1 (shared ring page
@@ -251,19 +260,49 @@ static uint64_t make_desc(uint32_t base, uint32_t limit, uint8_t access, uint8_t
     return d;
 }
 
-/* Builds guest page tables (identity 0..16 MiB, 2 MiB pages) + GDT/IDT for
- * Dom0 and Dom1 at fixed GPAs in the guest data window. Shared with svm.c. */
+/* SPTM v2: 4 KiB guest page tables (identity map [0x100000, 0x1000000), low
+ * 1 MiB non-present) for Dom0 and Dom1 at fixed GPAs. Leaf PTE = P|RW|A|D
+ * (A/D pre-set so the guest MMU never writes A/D through the R-only PT NPT
+ * mapping); code leaves NX=0, data/PT leaves NX=1. Guest RW=1 on code and PT
+ * leaves so tamper writes reach NPT/EPT and trap. Non-leaf entries P|RW|A|D
+ * (D is ignored on non-leaf by hardware; pre-set because QEMU TCG's page
+ * walker writes the D bit on every level for a store), PS=0. Shared with svm.c. */
 void build_guest_tables(void){
-    uint64_t *pml4=(uint64_t*)(uintptr_t)GUEST_PML4_GPA;
-    uint64_t *pdpt=(uint64_t*)(uintptr_t)GUEST_PDPT_GPA;
-    uint64_t *pd=(uint64_t*)(uintptr_t)GUEST_PD_GPA;
-    memset(pml4,0,4096); memset(pdpt,0,4096); memset(pd,0,4096);
-    pml4[0]=GUEST_PDPT_GPA|0x7; pdpt[0]=GUEST_PD_GPA|0x7;
-    for (int i=0;i<8;i++) pd[i]=((uint64_t)i<<21)|0x83ULL; /* 0..16 MiB identity RWX */
+    const uint64_t LEAF = 0x63ULL;              /* P | RW | A | D */
+    const uint64_t LEAF_NX = LEAF | (1ULL<<63);
+    const uint64_t TABLE = 0x63ULL;             /* P | RW | A | D; PS=0 (D ignored on non-leaf) */
+    const uint64_t roots[2][3] = {
+        { GUEST_PML4_GPA, GUEST_PDPT_GPA, GUEST_PD_GPA },
+        { DOM1_PML4_GPA, DOM1_PDPT_GPA, DOM1_PD_GPA },
+    };
+    const uint64_t pt_bases[2] = { GUEST_PT_BASE_GPA, DOM1_PT_BASE_GPA };
+    for (int d = 0; d < 2; d++) {
+        uint64_t *pml4=(uint64_t*)(uintptr_t)roots[d][0];
+        uint64_t *pdpt=(uint64_t*)(uintptr_t)roots[d][1];
+        uint64_t *pd=(uint64_t*)(uintptr_t)roots[d][2];
+        memset(pml4,0,4096); memset(pdpt,0,4096); memset(pd,0,4096);
+        pml4[0]=roots[d][1]|TABLE; pdpt[0]=roots[d][2]|TABLE;
+        for (int blk=0; blk<8; blk++){
+            uint64_t pt_gpa = pt_bases[d] + ((uint64_t)blk<<12);
+            uint64_t *pt=(uint64_t*)(uintptr_t)pt_gpa;
+            memset(pt,0,4096);
+            pd[blk]=pt_gpa|TABLE;
+            for (int i=0;i<512;i++){
+                uint64_t gpa=((uint64_t)blk<<21)+((uint64_t)i<<12);
+                if (gpa < 0x100000ULL) continue;             /* low 1 MiB non-present */
+                if ((gpa >= 0x800000ULL && gpa < 0x810000ULL) ||
+                    (gpa >= DOM1_CODE_GPA && gpa < DOM1_CODE_END_GPA))
+                    pt[i]=gpa|LEAF;                          /* code: executable */
+                else
+                    pt[i]=gpa|LEAF_NX;                       /* data/PT: NX */
+            }
+        }
+    }
     uint64_t *gdt0=(uint64_t*)(uintptr_t)GUEST_GDT_GPA;
     memset(gdt0,0,4096);
     gdt0[1]=make_desc(0,0xFFFFF,0x9A,0xAF); /* 0x08: code64, L=1 G=1 */
     gdt0[2]=make_desc(0,0xFFFFF,0x92,0xCF); /* 0x10: data rw, D/B=1 G=1 */
+    gdt0[3]=make_desc(0,0xFFFFF,0x9A,0xCF); /* 0x18: code32 (paging-off PT probe guest), D=1 G=1 */
     memset((void*)(uintptr_t)GUEST_IDT_GPA,0,4096);
     uint64_t *gdt1=(uint64_t*)(uintptr_t)DOM1_GDT_GPA;
     memset(gdt1,0,4096);
@@ -272,11 +311,135 @@ void build_guest_tables(void){
     memset((void*)(uintptr_t)DOM1_IDT_GPA,0,4096);
 }
 
-/* Milestone 2: 4 KiB EPT granularity for the 0..16 MiB guest range.
- *   [0,1MiB)      RW NX      (legacy low memory)
- *   [1MiB,8MiB)   UNMAPPED   (hypervisor RAM hidden)
- *   [8MiB,8MiB+64K) R+X      (guest payload code locked: writes trap)
- *   [8MiB+64K,16MiB) RW NX   (guest data/tables/stack) */
+/* SPTM v2 ownership map. HV RAM [1..8 MiB) is HV_PRIVATE with the trap-ring
+ * frame carved out as AI_PRIVATE (set HV_PRIVATE before/after the ring frame:
+ * locked states cannot be overwritten). Dom0: code GUEST_CODE, data GUEST_DATA,
+ * 11 page-table pages GUEST_PT. Dom1: ring GPA window + code + GDT/IDT + stack
+ * AI_PRIVATE, 11 page-table pages GUEST_PT. */
+void guestmem_mark_sptm(uint64_t ring_pa)
+{
+    ring_pa &= ~0xFFFULL;
+    if (ring_pa >= 0x100000ULL && ring_pa < 0x800000ULL) {
+        if (ring_pa > 0x100000ULL)
+            sptm_set_range(0x100000ULL, ring_pa - 0x100000ULL, SPTM_HV_PRIVATE);
+        sptm_set_range(ring_pa, 0x1000ULL, SPTM_AI_PRIVATE);
+        if (ring_pa + 0x1000ULL < 0x800000ULL)
+            sptm_set_range(ring_pa + 0x1000ULL, 0x800000ULL - (ring_pa + 0x1000ULL), SPTM_HV_PRIVATE);
+    } else {
+        sptm_set_range(0x100000ULL, 0x700000ULL, SPTM_HV_PRIVATE);
+    }
+    sptm_set_range(0x800000ULL, 0x10000ULL, SPTM_GUEST_CODE);         /* Dom0 code */
+    sptm_set_range(0x810000ULL, 0x7F0000ULL, SPTM_GUEST_DATA);        /* Dom0 data */
+    sptm_set_range(GUEST_PML4_GPA, GUEST_PT_END_GPA - GUEST_PML4_GPA, SPTM_GUEST_PT);
+    /* Ring GPA window reserved for Dom1 (Dom1 NPT aliases GPA 0x870000 to
+       PA(&trap_ring)); mark the GPA frame AI_PRIVATE for trap classification. */
+    sptm_set_range(DOM1_RING_GPA, 0x1000ULL, SPTM_AI_PRIVATE);
+    sptm_set_range(DOM1_CODE_GPA, DOM1_CODE_END_GPA - DOM1_CODE_GPA, SPTM_AI_PRIVATE);
+    sptm_set_range(DOM1_GDT_GPA, DOM1_GDT_END_GPA - DOM1_GDT_GPA, SPTM_AI_PRIVATE);
+    sptm_set_range(DOM1_STACK_GPA, DOM1_STACK_END_GPA - DOM1_STACK_GPA, SPTM_AI_PRIVATE);
+    sptm_set_range(DOM1_PML4_GPA, DOM1_PT_END_GPA - DOM1_PML4_GPA, SPTM_GUEST_PT);
+}
+
+static int selftest_expect_reject(const char *label, uint64_t guest_root,
+                                  uint64_t l2_root, int domain, int is_ept,
+                                  uint64_t expect_gva)
+{
+    struct sptm_pt_check c;
+    int rc = sptm_validate_guest_pt(guest_root, l2_root, domain, is_ept, &c);
+    if (rc != 0 && c.violations > 0 && c.err_gva == expect_gva) {
+        serial_puts("[PASS] SPTM validator rejects "); serial_puts(label);
+        serial_print_hex(" err_gva=", c.err_gva);
+        serial_print_hex(" err_code=", c.err_code);
+        serial_puts("\n");
+        return 1;
+    }
+    serial_puts("[FAIL] SPTM validator self-test "); serial_puts(label);
+    serial_print_hex(" rc=", (uint64_t)(int64_t)rc);
+    serial_print_hex(" violations=", c.violations);
+    serial_print_hex(" err_gva=", c.err_gva);
+    serial_print_hex(" err_code=", c.err_code);
+    serial_puts("\n");
+    return 0;
+}
+
+static int selftest_expect_live(const char *label, uint64_t guest_root,
+                                uint64_t l2_root, int domain, int is_ept,
+                                uint64_t exp_leaves, uint64_t exp_mapped, uint64_t exp_dead)
+{
+    struct sptm_pt_check c;
+    int rc = sptm_validate_guest_pt(guest_root, l2_root, domain, is_ept, &c);
+    if (rc == 0 && c.violations == 0 && c.leaves == exp_leaves &&
+        c.mapped == exp_mapped && c.dead == exp_dead) {
+        serial_puts("[PASS] SPTM validator "); serial_puts(label);
+        serial_print_hex(" leaves=", c.leaves);
+        serial_print_hex(" mapped=", c.mapped);
+        serial_print_hex(" dead=", c.dead);
+        serial_puts(" violations=0\n");
+        return 1;
+    }
+    serial_puts("[FAIL] SPTM validator "); serial_puts(label);
+    serial_print_hex(" leaves=", c.leaves);
+    serial_print_hex(" mapped=", c.mapped);
+    serial_print_hex(" dead=", c.dead);
+    serial_print_hex(" violations=", c.violations);
+    serial_print_hex(" err_gva=", c.err_gva);
+    serial_print_hex(" err_code=", c.err_code);
+    serial_puts("\n");
+    return 0;
+}
+
+/* SPTM v2 validator self-tests (hypervisor, before guest launch): mutate Dom0
+ * guest page tables four ways, require rejection with the expected GVA, then
+ * restore and validate live Dom0 + Dom1 tables with exact leaf counts. */
+int guestmem_validator_selftest(uint64_t l2_root_dom0, uint64_t l2_root_dom1, int is_ept)
+{
+    uint64_t *pd = (uint64_t *)(uintptr_t)GUEST_PD_GPA;
+    uint64_t *pt4 = (uint64_t *)(uintptr_t)(GUEST_PT_BASE_GPA + 4ULL * 4096ULL);
+    uint64_t orig_pd4 = pd[4];
+    uint64_t orig_810 = pt4[0x10];
+    uint64_t orig_800 = pt4[0];
+    uint64_t orig_830 = pt4[0x30];
+    int ok = 1;
+
+    /* 1: retarget Dom0 data leaf 0x810000 -> code frame 0x800000. */
+    pt4[0x10] = (orig_810 & ~0x000FFFFFFFFFF000ULL) | 0x800000ULL;
+    ok &= selftest_expect_reject("retargeted data->code leaf (0x810000->0x800000)",
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x810000);
+    pt4[0x10] = orig_810;
+
+    /* 2: set NX on code leaf 0x800000 (executable code must stay NX=0). */
+    pt4[0] = orig_800 | (1ULL << 63);
+    ok &= selftest_expect_reject("NX-marked code leaf (0x800000)",
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x800000);
+    pt4[0] = orig_800;
+
+    /* 3: set PS (2 MiB huge page) on Dom0 PD[4]. */
+    pd[4] = orig_pd4 | (1ULL << 7);
+    ok &= selftest_expect_reject("PS huge page in guest PD[4]",
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x800000);
+    pd[4] = orig_pd4;
+
+    /* 4: clear RW on guest PT leaf 0x830000 (page-table page). */
+    pt4[0x30] = orig_830 & ~2ULL;
+    ok &= selftest_expect_reject("non-writable guest PT leaf (0x830000)",
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x830000);
+    pt4[0x30] = orig_830;
+
+    ok &= selftest_expect_live("Dom0 tables", GUEST_PML4_GPA, l2_root_dom0, 0, is_ept,
+                               0xF00ULL, 0x7A2ULL, 0x75EULL);
+    ok &= selftest_expect_live("Dom1 tables", DOM1_PML4_GPA, l2_root_dom1, 1, is_ept,
+                               0xF00ULL, 0x5EULL, 0xEA2ULL);
+    if (!ok) serial_puts("[FAIL] SPTM v2 validator self-test\n");
+    return ok ? 0 : -1;
+}
+
+/* Milestone 2 / SPTM v2: 4 KiB EPT granularity for the 0..16 MiB guest range.
+ *   [0,1MiB)        RW NX      (legacy low memory)
+ *   [1MiB,8MiB)     UNMAPPED   (hypervisor RAM hidden)
+ *   [8MiB,8MiB+64K) R+X        (guest payload code locked: writes trap)
+ *   [8MiB+64K,16MiB) RW NX     (guest data/tables/stack)
+ *   [0x830000,0x83B000) R-only NX A|D (Dom0 guest page tables: writes trap)
+ *   Dom1-private GPA ranges (ring, code, GDT/IDT, Dom1 PTs, stack): UNMAPPED. */
 static uint8_t ept_pt[8][4096] __attribute__((aligned(4096)));
 #define EPT_WB (6ULL<<3)
 #define EPT_AF_DF (0x100ULL|0x200ULL)
@@ -293,6 +456,14 @@ static void build_ept_m1(void){
             uint64_t phys=((uint64_t)blk<<21)+((uint64_t)i<<12);
             if (phys>=0x100000ULL && phys<0x800000ULL) pt[i]=0; /* hidden HV RAM */
             else if (phys>=0x800000ULL && phys<0x810000ULL) pt[i]=phys|EPT_WB|EPT_AF_DF|0x5ULL; /* R+X */
+            else if (phys>=GUEST_PML4_GPA && phys<GUEST_PT_END_GPA)
+                pt[i]=phys|EPT_WB|EPT_AF_DF|EPT_NX|0x1ULL; /* guest PT: R-only NX A|D */
+            else if (phys==DOM1_RING_GPA ||
+                     (phys>=DOM1_CODE_GPA && phys<DOM1_CODE_END_GPA) ||
+                     (phys>=DOM1_GDT_GPA && phys<DOM1_GDT_END_GPA) ||
+                     (phys>=DOM1_PML4_GPA && phys<DOM1_PT_END_GPA) ||
+                     (phys>=DOM1_STACK_GPA && phys<DOM1_STACK_END_GPA))
+                pt[i]=0; /* Dom1-private GPA hidden from Dom0 */
             else pt[i]=phys|EPT_WB|EPT_AF_DF|EPT_NX|0x3ULL; /* RW NX */
         }
     }
@@ -302,12 +473,7 @@ static void build_ept_m1(void){
     msr_bitmap[0xC00 + (0x82>>3)] |= (uint8_t)(1u << (0x82 & 7));
 
     /* SPTM ownership marks mirroring the EPT built above. */
-    sptm_set_range(0x100000ULL, 0x700000ULL, SPTM_HV_PRIVATE);        /* HV RAM */
-    sptm_set_range(0x800000ULL, 0x10000ULL, SPTM_DOM0_KERNEL_RX);     /* payload code */
-    sptm_set_range(0x810000ULL, 0x7F0000ULL, SPTM_DOM0_DATA);         /* guest data */
-    sptm_set_range(GUEST_PML4_GPA, 0x3000ULL, SPTM_DOM0_PT);          /* guest page tables */
-    sptm_set_range(DOM1_GDT_GPA, 0x2000ULL, SPTM_DOM1_BOT_PRIVATE);   /* Dom1 GDT/IDT */
-    sptm_set_range((uint64_t)(uintptr_t)&trap_ring, 4096, SPTM_DOM1_BOT_PRIVATE);
+    guestmem_mark_sptm(phys_of(&trap_ring));
 }
 
 struct guest_regs { uint64_t r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rbx,rdx,rcx,rax; };
@@ -344,12 +510,32 @@ int vmexit_dispatch(struct guest_regs *r){
     }
     if (reason == EXIT_REASON_EPT_VIOLATION){
         uint64_t gpa = vmr(VMCS_GUEST_PHYSICAL_ADDR);
+        int is_write = (qual & 0x2ULL) != 0;
         enum sptm_state st;
-        sptm_check_access(gpa, (qual & 0x2ULL) ? 1 : 0, 0, &st);
+        sptm_check_access(gpa, is_write, 0, &st);
         serial_print_hex("  sptm_state=", (uint64_t)st); serial_puts(" (");
         serial_puts(sptm_state_name(st)); serial_puts(")\n");
         ring_push(1, reason, gpa, qual, rip);
-        if (qual & 0x2ULL) { /* write attempt */
+        if (is_write && st == SPTM_GUEST_PT) {
+            serial_puts("[PASS] EPT write-violation on read-only guest page table trapped\n");
+            serial_print_hex("  gpa=", gpa); serial_puts("\n");
+            struct sptm_pt_check chk;
+            int rc = sptm_validate_guest_pt(GUEST_PML4_GPA, phys_of(ept_pml4), 0, 1, &chk);
+            if (rc == 0 && chk.violations == 0 && chk.leaves == 0xF00ULL &&
+                chk.mapped == 0x7A2ULL && chk.dead == 0x75EULL)
+                serial_puts("[PASS] SPTM v2 post-trap validator: Dom0 tables unchanged (leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)\n");
+            else
+                serial_puts("[FAIL] SPTM v2 post-trap validator: Dom0 tables changed\n");
+            if (vmw(VMCS_GUEST_RIP, rip + ilen, "eptpt_rip_advance")!=0) return 1;
+            return 0; /* resume: write suppressed */
+        }
+        if (!is_write && st == SPTM_AI_PRIVATE) {
+            serial_puts("[PASS] EPT read-violation on Dom1 AI-private page trapped\n");
+            serial_print_hex("  gpa=", gpa); serial_puts("\n");
+            if (vmw(VMCS_GUEST_RIP, rip + ilen, "eptai_rip_advance")!=0) return 1;
+            return 0; /* resume: read faulted, guest continues */
+        }
+        if (is_write) { /* write attempt on RX code page */
             serial_puts("[PASS] EPT write-violation on locked R+X code page trapped\n");
             serial_print_hex("  gpa=", gpa); serial_puts("\n");
             if (vmw(VMCS_GUEST_RIP, rip + ilen, "eptwr_rip_advance")!=0) return 1;
@@ -498,7 +684,9 @@ static int setup_vmcs(uint64_t cr0_adj, uint64_t cr4_adj,
     return fails ? -1 : 0;
 }
 
-/* Dom1 EPT: only UART-adjacent IO (direct, bitmaps off), ring page, code, stack. */
+/* Dom1 EPT (SPTM v2): block 4 only (8..10 MiB), 4K granular. Ring GPA
+ * 0x870000 -> PA(&trap_ring) RW NX; code RX; GDT/IDT RW NX; Dom1 guest page
+ * tables 0x8C0000..0x8CB000 R-only NX A|D; stack 64 pages RW NX. */
 static uint8_t dom1_ept_pml4[4096] __attribute__((aligned(4096)));
 static uint8_t dom1_ept_pdpt[4096] __attribute__((aligned(4096)));
 static uint8_t dom1_ept_pd[4096] __attribute__((aligned(4096)));
@@ -509,30 +697,21 @@ static void build_dom1_ept(void){
     uint64_t *pt=(uint64_t*)dom1_ept_pt;
     memset(pml4,0,4096); memset(pdpt,0,4096); memset(pd,0,4096); memset(pt,0,4096);
     pml4[0]=phys_of(dom1_ept_pdpt)|0x7; pdpt[0]=phys_of(dom1_ept_pd)|0x7;
-    pd[4]=phys_of(dom1_ept_pt)|0x7; /* 8..10 MiB block via 4K PT */
-    /* ring page: GPA 0x870000 -> PA of trap_ring page */
-    pt[(0x870000ULL>>12)&0x1FF] = phys_of(&trap_ring) | EPT_WB | EPT_AF_DF | 0x3ULL;
-    /* code pages 0x880000..0x890000: identity RX */
-    for (int i=0;i<16;i++){
-        uint64_t phys=0x880000ULL+((uint64_t)i<<12);
+    pd[4]=phys_of(dom1_ept_pt)|0x7; /* block 4 only: 8..10 MiB via 4K PT */
+    /* ring page: GPA 0x870000 -> PA of trap_ring page, RW NX */
+    pt[(DOM1_RING_GPA>>12)&0x1FF] = phys_of(&trap_ring) | EPT_WB | EPT_AF_DF | EPT_NX | 0x3ULL;
+    /* code pages 0x880000..0x890000: identity R+X */
+    for (uint64_t phys=DOM1_CODE_GPA; phys<DOM1_CODE_END_GPA; phys+=4096)
         pt[(phys>>12)&0x1FF] = phys | EPT_WB | EPT_AF_DF | 0x5ULL;
-    }
-    /* stack pages 0x8F0000..0x900000 (64 KiB): RW NX (Dom1 RSP = 0x8F8000) */
-    for (int i=0;i<64;i++){
-        uint64_t phys=0x8F0000ULL+((uint64_t)i<<12);
-        pt[(phys>>12)&0x1FF] = phys | EPT_WB | EPT_AF_DF | EPT_NX | 0x3ULL;
-    }
-    /* shared guest page tables at 0x830000..0x833000: RW NX (guest page-walk
-       A/D updates are writes through EPT, so Dom1 needs write permission) */
-    for (int i=0;i<3;i++){
-        uint64_t phys=GUEST_PML4_GPA+((uint64_t)i<<12);
-        pt[(phys>>12)&0x1FF] = phys | EPT_WB | EPT_AF_DF | EPT_NX | 0x3ULL;
-    }
     /* Dom1 GDT/IDT at 0x8A0000..0x8A2000: RW NX */
-    for (int i=0;i<2;i++){
-        uint64_t phys=DOM1_GDT_GPA+((uint64_t)i<<12);
+    for (uint64_t phys=DOM1_GDT_GPA; phys<DOM1_GDT_END_GPA; phys+=4096)
         pt[(phys>>12)&0x1FF] = phys | EPT_WB | EPT_AF_DF | EPT_NX | 0x3ULL;
-    }
+    /* Dom1 4K guest page tables 0x8C0000..0x8CB000: R-only NX A|D */
+    for (uint64_t phys=DOM1_PML4_GPA; phys<DOM1_PT_END_GPA; phys+=4096)
+        pt[(phys>>12)&0x1FF] = phys | EPT_WB | EPT_AF_DF | EPT_NX | 0x1ULL;
+    /* stack pages 0x8F0000..0x930000 (64 pages): RW NX (Dom1 RSP = 0x8F8000) */
+    for (uint64_t phys=DOM1_STACK_GPA; phys<DOM1_STACK_END_GPA; phys+=4096)
+        pt[(phys>>12)&0x1FF] = phys | EPT_WB | EPT_AF_DF | EPT_NX | 0x3ULL;
 }
 
 void kmain(void){
@@ -668,6 +847,10 @@ void kmain(void){
     memset(msr_bitmap,0,sizeof(msr_bitmap)); /* M1: pass-through all; M2 traps LSTAR */
     build_guest_tables();
     build_ept_m1();
+    build_dom1_ept();
+    if (guestmem_validator_selftest(phys_of(ept_pml4), phys_of(dom1_ept_pml4), 1) != 0) {
+        serial_puts("[FAIL] SPTM v2 validator self-test (EPT)\n"); cpu_halt_forever();
+    }
     hv_probe_pci_devices();
 
     if (setup_vmcs(cr0f, cr4f, vmcs_region, ept_pml4, (void*)(uintptr_t)GUEST_PML4_GPA, 0xF80000ULL,
@@ -687,10 +870,9 @@ void kmain(void){
 
     /* Milestone 3: launch Dom1 watchdog domain (separate EPTP + VMCS). */
     hv_telemetry_finalize();
-    build_dom1_ept();
     current_domain = 1;
     serial_puts("[SENTINEL] launching Dom1 watchdog...\n");
-    if (setup_vmcs(cr0f, cr4f, dom1_vmcs_region, dom1_ept_pml4, (void*)(uintptr_t)GUEST_PML4_GPA, 0x8F8000ULL,
+    if (setup_vmcs(cr0f, cr4f, dom1_vmcs_region, dom1_ept_pml4, (void*)(uintptr_t)DOM1_PML4_GPA, 0x8F8000ULL,
                    (uint64_t)(uintptr_t)&dom1_entry, DOM1_GDT_GPA, DOM1_IDT_GPA) != 0){
         serial_puts("[FAIL] Dom1 VMCS setup\n"); cpu_halt_forever();
     }

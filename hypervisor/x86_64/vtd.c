@@ -39,7 +39,7 @@ extern void hv_ring_push(uint32_t type, uint64_t reason, uint64_t gpa,
 #define VTD_DID_BASE      0x100u
 #define VTD_IOVA_BASE     0x4000000ULL  /* 64 MiB, below 1 GiB (PDPT[0]) */
 #define VTD_IOVA_STRIDE   0x200000ULL   /* one 2 MiB region per device slot */
-#define VTD_GRANT_PA_BASE 0x810000ULL   /* DOM0_DATA pages handed to allowed devices */
+#define VTD_GRANT_PA_BASE 0x810000ULL   /* GUEST_DATA pages handed to allowed devices */
 #define VTD_PAGE_SIZE     4096ULL
 #define VTD_PM_HZ         3579545ULL
 #define VTD_GRANT_TTL_TICKS (2u * 3579545u) /* 2 seconds on the ACPI PM timer */
@@ -371,7 +371,7 @@ int vtd_verify_expiry(void)
         if (d->state != VTD_DEV_EXPIRED) continue;
         if (!d->granted) revoked++;
         if (d->blocked) blocked++;
-        if (sptm_state_of(d->grant_pa) == SPTM_DOM0_DATA) restored++;
+        if (sptm_state_of(d->grant_pa) == SPTM_GUEST_DATA) restored++;
     }
     if (expired == allowed && revoked == allowed && blocked == allowed && restored == allowed) {
         serial_print_hex("[PASS] VT-d grant expiry verified: allowed=", (uint64_t)allowed);

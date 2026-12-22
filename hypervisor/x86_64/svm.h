@@ -106,3 +106,4 @@ extern uint64_t svm_vmcb_pa;
 /* shared with main.c */
 extern int current_domain;
 void hv_ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip);
+void hv_ring_push_untimed(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip);

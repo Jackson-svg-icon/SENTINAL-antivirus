@@ -1,8 +1,10 @@
 /* SVM guest payload (Ring 0, EL? no—CPL0 guest under NPT, MMU off in guest:
  * guest CR3 identity tables loaded by HV, but guest executes via NPT).
  * Self-contained: COM1 print, VMMCALL, WRMSR LSTAR trap, WRMSR EFER trap,
- * CR0/CR4 write tamper traps, write to RX code page (NPF write), read of HV
- * RAM (NPF read). SVM VMMCALL = 0F 01 D9. */
+ * CR0/CR4 write tamper traps, write to RX code page (NPF write), write to the
+ * Dom0 guest PD page 0x832000 (SPTM v2 NPT R-only PT -> NPF write), read of
+ * Dom1 AI-private ring GPA 0x870000 (Dom0 NPT hidden -> NPF read), read of HV
+ * RAM 0x100000 (NPF read, stops guest). SVM VMMCALL = 0F 01 D9. */
     .section .guest, "ax"
     .code64
     .global guest_entry
@@ -33,6 +35,15 @@ guest_entry:
     mov %rax, %cr4
     movabs $0x800000, %rax
     movb $0x90, (%rax)
+    /* SPTM v2: tamper with the Dom0 guest PD page (NPT R-only -> NPF write).
+       Write the same low byte (0x63) that is already there so a TCG-compat
+       NPT (PT pages NPT-RW, see svm.c) leaves the tables intact; real
+       hardware traps the store before it lands. */
+    movabs $0x832000, %rax
+    movb $0x63, (%rax)
+    /* SPTM v2: read Dom1 AI-private ring GPA (unmapped in Dom0 NPT -> NPF read). */
+    movabs $0x870000, %rax
+    mov (%rax), %rax
     movabs $0x100000, %rax
     mov (%rax), %rax
     leaq guest_fail(%rip), %rsi
@@ -74,3 +85,21 @@ guest_msg:
     .asciz "[GUEST] ring0 payload executing (SVM guest)\n"
 guest_fail:
     .asciz "[GUEST-FAIL] hypervisor RAM read unexpectedly succeeded\n"
+
+/* SPTM v2 live PT-write probe: 32-bit protected-mode guest with paging OFF
+ * (CR0.PG=0, EFER.LME=0, CS selector 0x18 = 32-bit code descriptor).
+ * QEMU TCG's paged guest walker probes every guest PTE with write access
+ * through NPT, so a paged guest cannot run with R-only NPT PT pages under
+ * TCG; with paging off no guest page walk occurs and the real strict NPT
+ * mapping is exercised: writing Dom0 PD[0]'s low byte (0x832000, GUEST_PT
+ * owned, already 0x63) must trap as an NPF write before the store lands. */
+    .code32
+    .global guest_ptprobe_entry
+guest_ptprobe_entry:
+    movl $0xF80000, %esp
+    movl $0x832000, %eax
+    movb $0x63, (%eax)          /* C6 00 63: NPT R-only -> NPF write */
+    movl $0x51A7, %eax          /* probe-done signature for svm_dispatch */
+    .byte 0x0f, 0x01, 0xd9      /* vmmcall */
+1:  hlt
+    jmp 1b

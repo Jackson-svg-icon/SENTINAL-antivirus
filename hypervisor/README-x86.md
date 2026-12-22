@@ -1,10 +1,11 @@
-# x86_64 bring-up notes — Intel VMX nested-block on the dev PC; AMD SVM + strict per-device VT-d gatekeeper + Dom1 spliced AI verified in QEMU TCG
+# x86_64 bring-up notes — Intel VMX nested-block on the dev PC; AMD SVM + SPTM v2 + strict per-device VT-d gatekeeper + Dom1 spliced AI verified in QEMU TCG
 
 The Intel VMX path (`main.c`) is complete C/asm and boots Multiboot2 → Long Mode →
 self-protection checks pass on serial, but stops at VMXON on this particular PC.
 The AMD SVM path (`svm.c`, same hypervisor, vendor-dispatched in `kmain`) is
 verified end-to-end in QEMU TCG — see "AMD SVM path", "Part 2 — strict
-per-device IOMMU gatekeeper" and "Part 3 — Dom1 Watchdog AI" below.
+per-device IOMMU gatekeeper", "Part 3 — Dom1 Watchdog AI" and "SPTM v2 — page
+ownership + 4K guest page tables" below.
 
 ```
 [PASS] self-protection: CR0.WP=1, EFER.NXE=1, hypervisor text pages RO in host tables
@@ -146,9 +147,10 @@ QEMU TCG implements AMD-V (SVM), so the same x86_64 M1–M3 milestones are verif
 there on the AMD path (`svm.c`, `svm_launch.S`, `guest_svm.S`, `guest2_svm.S`;
 `kmain` dispatches on CPUID vendor: AuthenticAMD → `svm_main`, GenuineIntel → VMX).
 Run: `make run-svm-tcg` (q35, `-accel tcg -cpu EPYC,+svm`, `-device intel-iommu`).
-(Early PVH bring-up transcript, before the EFER/CR0/CR4 traps and VT-d v2; the
-final binary's full OVMF transcript with 15 ring records, strict VT-d and the
-trained Dom1 AI is in Part 2 below.)
+(Early PVH bring-up transcript, before the EFER/CR0/CR4 traps, VT-d v2 and
+SPTM v2; state name `DOM0_KERNEL_RX` was renamed `GUEST_CODE` in SPTM v2. The
+final binary's full OVMF transcript with 17 ring records, SPTM v2, strict VT-d
+and the trained Dom1 AI is in Part 2 below.)
 
 ```
 [SENTINEL] AMD SVM path (AuthenticAMD)
@@ -279,8 +281,8 @@ the real Intel VT-d hardware format.
 Run: `make -C x86_64 run-svm-efi` (q35, OVMF pflash, GRUB-EFI ISO, `-accel tcg
 -cpu EPYC,+svm -device intel-iommu,intremap=on -device edu`, 512 MiB).
 
-Verified serial transcript (real run, 2026-12-21, final binary with trained
-weights; OVMF/GRUB lines before the hypervisor banner omitted):
+Verified serial transcript (real run, 2026-12-22, SPTM v2 binary with
+trained weights; OVMF/GRUB lines before the hypervisor banner omitted):
 
 ```
 [SENTINEL] x86_64 hypervisor starting (Multiboot2, Long Mode)
@@ -302,22 +304,31 @@ vtd_base=0xfed90000
 [SENTINEL] AMD SVM path (AuthenticAMD)
 svm_features_edx=0x1 (NRIPS=0: using insn decoder)
 [PASS] EFER.SVME enabled
-hsave_pa=0x276000
+hsave_pa=0x27a000
 [PASS] HSAVE configured
-[PASS] NPT built (HV RAM unmapped, payload R+X)
-[VTD] stage bdf=0x0 did=0x100 s2=0x153000 (own empty domain, default-deny)
+[PASS] NPT built (HV RAM unmapped, payload R+X, PT pages R-only NX)
+[PASS] SPTM validator rejects retargeted data->code leaf (0x810000->0x800000) err_gva=0x810000 err_code=0x8
+[PASS] SPTM validator rejects NX-marked code leaf (0x800000) err_gva=0x800000 err_code=0x8
+[PASS] SPTM validator rejects PS huge page in guest PD[4] err_gva=0x800000 err_code=0x3
+[PASS] SPTM validator rejects non-writable guest PT leaf (0x830000) err_gva=0x830000 err_code=0x4
+[PASS] SPTM validator Dom0 tables leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0
+[PASS] SPTM validator Dom1 tables leaves=0xf00 mapped=0x5e dead=0xea2 violations=0
+[INFO] QEMU TCG detected: Dom0/Dom1 PT pages mapped RW NX in NPT for paged guests
+       (TCG page walker probes PTEs with write access; R-only NPT PT trap
+        is verified live by the paging-off probe guest after Dom0)
+[VTD] stage bdf=0x0 did=0x100 s2=0x157000 (own empty domain, default-deny)
 [HV] PCI device bdf=0x0 id=0x808629c0 class=0x6000000
-[VTD] stage bdf=0x8 did=0x101 s2=0x157000 (own empty domain, default-deny)
+[VTD] stage bdf=0x8 did=0x101 s2=0x15b000 (own empty domain, default-deny)
 [HV] PCI device bdf=0x8 id=0x12341111 class=0x3000002
-[VTD] stage bdf=0x10 did=0x102 s2=0x15b000 (own empty domain, default-deny)
+[VTD] stage bdf=0x10 did=0x102 s2=0x15f000 (own empty domain, default-deny)
 [HV] PCI device bdf=0x10 id=0x808610d3 class=0x2000000
-[VTD] stage bdf=0x18 did=0x103 s2=0x15f000 (own empty domain, default-deny)
+[VTD] stage bdf=0x18 did=0x103 s2=0x163000 (own empty domain, default-deny)
 [HV] PCI device bdf=0x18 id=0x123411e8 class=0xff0010
-[VTD] stage bdf=0xf8 did=0x104 s2=0x163000 (own empty domain, default-deny)
+[VTD] stage bdf=0xf8 did=0x104 s2=0x167000 (own empty domain, default-deny)
 [HV] PCI device bdf=0xf8 id=0x80862918 class=0x6010002
-[VTD] stage bdf=0xfa did=0x105 s2=0x167000 (own empty domain, default-deny)
+[VTD] stage bdf=0xfa did=0x105 s2=0x16b000 (own empty domain, default-deny)
 [HV] PCI device bdf=0xfa id=0x80862922 class=0x1060102
-[VTD] stage bdf=0xfb did=0x106 s2=0x16b000 (own empty domain, default-deny)
+[VTD] stage bdf=0xfb did=0x106 s2=0x16f000 (own empty domain, default-deny)
 [HV] PCI device bdf=0xfb id=0x80862930 class=0xc050002
 [HV] device probes queued=0x7
 [VTD] edu bdf=0x18 bar0=0x81000000
@@ -333,15 +344,26 @@ hsave_pa=0x276000
   attempted_val=0x0
 [PASS] CR4 write tamper trapped (suppressed)
   attempted_val=0x0
-  sptm_state=0x2 (DOM0_KERNEL_RX)
+  sptm_state=0x2 (GUEST_CODE)
 [PASS] NPF write violation trapped (R+X code locked)
   gpa=0x800000
+  sptm_state=0x4 (AI_PRIVATE)
+[PASS] NPF read violation trapped (Dom1 AI-private page hidden)
+  gpa=0x870000
   sptm_state=0x6 (HV_PRIVATE)
 [PASS] NPF read violation trapped (hypervisor RAM hidden)
   gpa=0x100000
 [PASS] MILESTONE1 COMPLETE (SVM)
 [PASS] MILESTONE2 COMPLETE (SVM)
-[HV] telemetry trap_count=0x8 burst_rate_us=0x19e pm_port=0x608
+[INFO] QEMU TCG: Dom0 PT pages re-tightened to R-only NX in NPT before probe guest
+[PASS] VMRUN launching 32-bit paging-off PT-write probe guest (strict R-only NPT PT)
+  sptm_state=0x3 (GUEST_PT)
+[PASS] NPF write violation trapped (guest page table R-only in NPT)
+  gpa=0x832000
+[PASS] SPTM v2 post-trap validator: Dom0 tables unchanged (leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)
+[PASS] PT-probe guest VMMCALL exit
+[PASS] SPTM v2 live PT-write trap verified (GUEST_PT page R-only in NPT, tables unchanged)
+[HV] telemetry trap_count=0x9 burst_rate_us=0x1a8 pm_port=0x608
 [HV] TRACE seq=0x1 type=0x4 reason=0x808629c0 gpa=0x0 aux=0x6000000 dt_ticks=0x0
 [HV] TRACE seq=0x2 type=0x4 reason=0x12341111 gpa=0x8 aux=0x3000002 dt_ticks=0x0
 [HV] TRACE seq=0x3 type=0x4 reason=0x808610d3 gpa=0x10 aux=0x2000000 dt_ticks=0x0
@@ -350,14 +372,16 @@ hsave_pa=0x276000
 [HV] TRACE seq=0x6 type=0x4 reason=0x80862922 gpa=0xfa aux=0x1060102 dt_ticks=0x0
 [HV] TRACE seq=0x7 type=0x4 reason=0x80862930 gpa=0xfb aux=0xc050002 dt_ticks=0x0
 [HV] TRACE seq=0x8 type=0x5 reason=0x6 gpa=0xdead000 aux=0x10018 dt_ticks=0x0
-[HV] TRACE seq=0x9 type=0x3 reason=0x81 gpa=0x0 aux=0x1 dt_ticks=0xecc
-[HV] TRACE seq=0xa type=0x2 reason=0x7c gpa=0xc0000082 aux=0x1 dt_ticks=0x39e
-[HV] TRACE seq=0xb type=0x2 reason=0x7c gpa=0xc0000080 aux=0x1 dt_ticks=0x328
-[HV] TRACE seq=0xc type=0x7 reason=0x10 gpa=0x0 aux=0x0 dt_ticks=0x3c1
-[HV] TRACE seq=0xd type=0x7 reason=0x14 gpa=0x4 aux=0x0 dt_ticks=0x418
-[HV] TRACE seq=0xe type=0x1 reason=0x400 gpa=0x800000 aux=0x100000007 dt_ticks=0x57a
-[HV] TRACE seq=0xf type=0x1 reason=0x400 gpa=0x100000 aux=0x100000004 dt_ticks=0x5aa
-[HV] TRACE_END count=0xf
+[HV] TRACE seq=0x9 type=0x3 reason=0x81 gpa=0x0 aux=0x1 dt_ticks=0x107a
+[HV] TRACE seq=0xa type=0x2 reason=0x7c gpa=0xc0000082 aux=0x1 dt_ticks=0x432
+[HV] TRACE seq=0xb type=0x2 reason=0x7c gpa=0xc0000080 aux=0x1 dt_ticks=0x26f
+[HV] TRACE seq=0xc type=0x7 reason=0x10 gpa=0x0 aux=0x0 dt_ticks=0x56f
+[HV] TRACE seq=0xd type=0x7 reason=0x14 gpa=0x4 aux=0x0 dt_ticks=0x420
+[HV] TRACE seq=0xe type=0x1 reason=0x400 gpa=0x800000 aux=0x100000007 dt_ticks=0x3d7
+[HV] TRACE seq=0xf type=0x1 reason=0x400 gpa=0x870000 aux=0x100000004 dt_ticks=0x6cc
+[HV] TRACE seq=0x10 type=0x1 reason=0x400 gpa=0x100000 aux=0x100000004 dt_ticks=0x42e
+[HV] TRACE seq=0x11 type=0x1 reason=0x400 gpa=0x832000 aux=0x100000007 dt_ticks=0x0
+[HV] TRACE_END count=0x11
 [SENTINEL] launching Dom1 watchdog (SVM)...
 [DOM1] trap type=0x0000000000000004 reason=0x00000000808629c0 gpa=0x0000000000000000 seq=0x0000000000000001
 [DOM1] verdict bdf=0x0000000000000000 class=0x0000000006000000 -> allow
@@ -380,26 +404,28 @@ hsave_pa=0x276000
 [DOM1] trap type=0x0000000000000007 reason=0x0000000000000010 gpa=0x0000000000000000 seq=0x000000000000000c
 [DOM1] trap type=0x0000000000000007 reason=0x0000000000000014 gpa=0x0000000000000004 seq=0x000000000000000d
 [DOM1] trap type=0x0000000000000001 reason=0x0000000000000400 gpa=0x0000000000800000 seq=0x000000000000000e
-[DOM1] trap type=0x0000000000000001 reason=0x0000000000000400 gpa=0x0000000000100000 seq=0x000000000000000f
+[DOM1] trap type=0x0000000000000001 reason=0x0000000000000400 gpa=0x0000000000870000 seq=0x000000000000000f
+[DOM1] trap type=0x0000000000000001 reason=0x0000000000000400 gpa=0x0000000000100000 seq=0x0000000000000010
+[DOM1] trap type=0x0000000000000001 reason=0x0000000000000400 gpa=0x0000000000832000 seq=0x0000000000000011
 [DOM1] watchdog consumed all traps, signalling host
-[DOM1] AI features npf_read=0x0000000000000001 npf_write=0x0000000000000001 lstar_wr=0x0000000000000001 dma_f=0x0000000000000001 class_mm=0x0000000000000003 burst_us=0x0000000000000100 tamper=0x0000000000000004 entity=0x00000000000003e8
-[DOM1] AI anomaly score=1000/1000 logit_q12=0x000000000001b17d threshold_q12=0x0000000000002e8f anomalous=1 (advisory; deterministic policy + SPTM/VT-d authoritative)
+[DOM1] AI features npf_read=0x0000000000000002 npf_write=0x0000000000000002 lstar_wr=0x0000000000000001 dma_f=0x0000000000000001 class_mm=0x0000000000000003 burst_us=0x0000000000000100 tamper=0x0000000000000004 entity=0x00000000000003e8
+[DOM1] AI anomaly score=1000/1000 logit_q12=0x000000000002ed84 threshold_q12=0x0000000000002e8f anomalous=1 (advisory; deterministic policy + SPTM/VT-d authoritative)
 [PASS] VMMCALL trap from guest
 [GUEST] payload signalled end
 [IOMMU] applying strict per-device verdicts count=0x7 done=1
-[PASS] IOMMU allow bdf=0x0 class=0x6000000 did=0x100 s2_root=0x153000 iova=0x4000000 pa=0x810000 ctx_lo=0x153001 ctx_hi=0x10002 sptm=0x5 pt_entries=1
-[PASS] IOMMU allow bdf=0x8 class=0x3000002 did=0x101 s2_root=0x157000 iova=0x4200000 pa=0x811000 ctx_lo=0x157001 ctx_hi=0x10102 sptm=0x5 pt_entries=1
-[PASS] IOMMU quarantine bdf=0x10 class=0x2000000 did=0x102 staging_s2=0x15b000 ctx_lo=0x15b001 ctx_hi=0x10202 pci_cmd=0x0 grants=0 blocked
-[PASS] IOMMU quarantine bdf=0x18 class=0xff0010 did=0x103 staging_s2=0x15f000 ctx_lo=0x15f001 ctx_hi=0x10302 pci_cmd=0x0 grants=0 blocked
-[PASS] IOMMU allow bdf=0xf8 class=0x6010002 did=0x104 s2_root=0x163000 iova=0x4800000 pa=0x814000 ctx_lo=0x163001 ctx_hi=0x10402 sptm=0x5 pt_entries=1
-[PASS] IOMMU allow bdf=0xfa class=0x1060102 did=0x105 s2_root=0x167000 iova=0x4a00000 pa=0x815000 ctx_lo=0x167001 ctx_hi=0x10502 sptm=0x5 pt_entries=1
-[PASS] IOMMU quarantine bdf=0xfb class=0xc050002 did=0x106 staging_s2=0x16b000 ctx_lo=0x16b001 ctx_hi=0x10602 pci_cmd=0x0 grants=0 blocked
+[PASS] IOMMU allow bdf=0x0 class=0x6000000 did=0x100 s2_root=0x157000 iova=0x4000000 pa=0x810000 ctx_lo=0x157001 ctx_hi=0x10002 sptm=0x5 pt_entries=1
+[PASS] IOMMU allow bdf=0x8 class=0x3000002 did=0x101 s2_root=0x15b000 iova=0x4200000 pa=0x811000 ctx_lo=0x15b001 ctx_hi=0x10102 sptm=0x5 pt_entries=1
+[PASS] IOMMU quarantine bdf=0x10 class=0x2000000 did=0x102 staging_s2=0x15f000 ctx_lo=0x15f001 ctx_hi=0x10202 pci_cmd=0x0 grants=0 blocked
+[PASS] IOMMU quarantine bdf=0x18 class=0xff0010 did=0x103 staging_s2=0x163000 ctx_lo=0x163001 ctx_hi=0x10302 pci_cmd=0x0 grants=0 blocked
+[PASS] IOMMU allow bdf=0xf8 class=0x6010002 did=0x104 s2_root=0x167000 iova=0x4800000 pa=0x814000 ctx_lo=0x167001 ctx_hi=0x10402 sptm=0x5 pt_entries=1
+[PASS] IOMMU allow bdf=0xfa class=0x1060102 did=0x105 s2_root=0x16b000 iova=0x4a00000 pa=0x815000 ctx_lo=0x16b001 ctx_hi=0x10502 sptm=0x5 pt_entries=1
+[PASS] IOMMU quarantine bdf=0xfb class=0xc050002 did=0x106 staging_s2=0x16f000 ctx_lo=0x16f001 ctx_hi=0x10602 pci_cmd=0x0 grants=0 blocked
 [PASS] IOMMU GATEKEEPER COMPLETE (strict): allowed=0x4 quarantined=0x3 distinct_s2=0x7 shared_s2=0x0
 [IOMMU] verdicts applied=0x7
-[PASS] VT-d grant expired bdf=0x0 did=0x100 elapsed_ticks=0x6ff986 pci_cmd=0x0 sptm=0x1 (revoked+blocked)
-[PASS] VT-d grant expired bdf=0x8 did=0x101 elapsed_ticks=0x6ffe92 pci_cmd=0x0 sptm=0x1 (revoked+blocked)
-[PASS] VT-d grant expired bdf=0xf8 did=0x104 elapsed_ticks=0x6fec08 pci_cmd=0x0 sptm=0x1 (revoked+blocked)
-[PASS] VT-d grant expired bdf=0xfa did=0x105 elapsed_ticks=0x6ff014 pci_cmd=0x0 sptm=0x1 (revoked+blocked)
+[PASS] VT-d grant expired bdf=0x0 did=0x100 elapsed_ticks=0x6ff972 pci_cmd=0x0 sptm=0x1 (revoked+blocked)
+[PASS] VT-d grant expired bdf=0x8 did=0x101 elapsed_ticks=0x6ffdf3 pci_cmd=0x0 sptm=0x1 (revoked+blocked)
+[PASS] VT-d grant expired bdf=0xf8 did=0x104 elapsed_ticks=0x6fe74e pci_cmd=0x0 sptm=0x1 (revoked+blocked)
+[PASS] VT-d grant expired bdf=0xfa did=0x105 elapsed_ticks=0x6fe1f9 pci_cmd=0x0 sptm=0x1 (revoked+blocked)
 [PASS] VT-d grant expiry verified: allowed=0x4 expired=0x4 revoked=0x4 blocked=0x4 sptm_restored=0x4
 [PASS] MILESTONE3 COMPLETE (SVM Dom1)
 ```
@@ -410,7 +436,7 @@ Devices seen on this q35/OVMF/TCG machine (7): 00:00.0 host bridge 8086:29c0
 faults in staging and is blocked by the fault handler), 00:1f.0 ISA bridge
 8086:2918 (0601) allow, 00:1f.2 SATA AHCI 8086:2922 (0106) allow, 00:1f.3
 SMBus 8086:2930 (0c05) quarantine. Each allowed device's context entry points
-at its own S2 root (`ctx_lo = s2_root | 1`, e.g. `0x153001`), `ctx_hi = AW(2) |
+at its own S2 root (`ctx_lo = s2_root | 1`, e.g. `0x157001`), `ctx_hi = AW(2) |
 DID<<8` (`0x10002` for DID 0x100); the PT has exactly one present entry
 (`pa | R|W`) at the device's own IOVA, and SPTM reports `0x5` (DMA_ALLOWED).
 Quarantined devices keep a present context entry pointing at their empty
@@ -494,6 +520,13 @@ the count.
   sha256 `bc4baf5f…e873`): 12,500 malicious windows (cyclic length 1–4 anchored on a
   violation: NPF, DMA fault, CR0/CR4 trap, or LSTAR/EFER write) + 12,500 benign windows
   (uniform over the 23 distinct contiguous non-violation windows length 1–4).
+  **This capture predates SPTM v2**: it has 15 records (one NPF write, one NPF read).
+  The saved `telemetry.npz`, `qemu_ring_trace.txt` and `training-report.json` are
+  unchanged and were **not** regenerated or retrained after SPTM v2; the live SPTM v2
+  run now carries 17 records (two extra NPF traps: Dom0 AI-private read and the
+  paging-off GUEST_PT write probe). All model metrics below therefore describe the
+  pre-SPTM-v2 15-record capture and are reported separately from the live SPTM v2
+  inference result.
   Window features follow Dom1 accumulation; `alert_burst_rate_us` buckets the mean
   ACPI-PM-timer delta (3,579,545 Hz) over timed non-probe records; `entity_anomaly_score`
   uses the same `watchdog_ai_finalize_features()` rule as live Dom1.
@@ -555,24 +588,29 @@ the count.
   Weights SHA-256 `f9e889e05a1a634f0751b0c1671968b9a3d97bf169ca073798a216d03e0f13e3`;
   rodata SHA-256 `cdfed46d3db8f6c8e3eddc4f45f3bddec536df14c9d128fcf3c3639149408794`.
 
-### Live Dom1 verification (in the transcript above)
+### Live Dom1 verification (in the SPTM v2 transcript above)
 
-- The 15 ring records include the new suppressed tamper traps: LSTAR WRMSR (type 2,
-  `gpa=0xc0000082`), EFER WRMSR (type 2, `gpa=0xc0000080`), CR0 (type 7, `reason=0x10
-  gpa=0`), CR4 (type 7, `reason=0x14 gpa=4`), plus 7 probes, the edu DMA fault (type 5),
-  VMMCALL (type 3) and the two NPF traps (type 1). `hv_telemetry_finalize()` dumps the
-  same 15 records as `[HV] TRACE … dt_ticks=…` for offline dataset parity.
-- Live Dom1 features: `npf_read=1 npf_write=1 lstar_wr=1 dma_f=1 class_mm=3
-  burst_us=0x100 (256) tamper=4 entity=0x3e8 (1000)` — raw `burst_rate_us=0x19e` (414)
-  buckets down to 256. (TCG PM-timer deltas vary slightly per run; the saved trace had
-  raw `0x244` → 512, i.e. `[1,1,1,1,3,512,4,1000]`, which the Python reference maps to
-  logit `110972 = 0x1b17c`.) Python reference for the live vector
-  `[1,1,1,1,3,256,4,1000]` is logit `110973 = 0x1b17d`.
-- Dom1 printed: `[DOM1] AI anomaly score=1000/1000 logit_q12=0x000000000001b17d
+- The 17 ring records are: 7 device probes, the edu DMA fault (type 5), VMMCALL (type 3),
+  LSTAR WRMSR (type 2, `gpa=0xc0000082`), EFER WRMSR (type 2, `gpa=0xc0000080`),
+  CR0 (type 7, `reason=0x10 gpa=0`), CR4 (type 7, `reason=0x14 gpa=4`), and four NPF
+  traps (type 1): code write `0x800000` (GUEST_CODE), AI-private read `0x870000`
+  (AI_PRIVATE), HV-RAM read `0x100000` (HV_PRIVATE), and the paging-off probe guest's
+  GUEST_PT write `0x832000` (seq 0x11, pushed untimed: `dt_ticks=0`, included in
+  feature counts but not in the Dom0 burst-timing window). `hv_telemetry_finalize()`
+  dumps the same 17 records as `[HV] TRACE …` for offline dataset parity.
+- Live Dom1 features: `npf_read=2 npf_write=2 lstar_wr=1 dma_f=1 class_mm=3
+  burst_us=0x100 (256) tamper=4 entity=0x3e8 (1000)` — raw `burst_rate_us=0x1a8`
+  (424 µs, `trap_count=0x9`: DMA fault + 8 timed Dom0 traps) buckets down to 256.
+  (TCG PM-timer deltas vary slightly per run.)
+- Python integer reference for the live vector `[2,2,1,1,3,256,4,1000]` is logit
+  `191876 = 0x2ed84` (score 1000/1000, anomalous=1). Dom1 printed:
+  `[DOM1] AI anomaly score=1000/1000 logit_q12=0x000000000002ed84
   threshold_q12=0x0000000000002e8f anomalous=1 (advisory; deterministic policy +
-  SPTM/VT-d authoritative)` — exact match with the Python integer reference. All
-  gatekeeper and grant-expiry PASS lines are unchanged: the AI does not influence
-  enforcement.
+  SPTM/VT-d authoritative)` — exact match. All gatekeeper and grant-expiry PASS
+  lines are unchanged: the AI does not influence enforcement.
+- The saved 15-record pre-SPTM-v2 run scored `[1,1,1,1,3,256,4,1000]` →
+  `logit_q12=0x1b17d` (score 1000/1000); that result and all dataset/training metrics
+  in this section predate SPTM v2 and are kept separate from the live SPTM v2 result.
 
 ### Honest limits (Part 3)
 
@@ -587,8 +625,181 @@ the count.
   ≥30 real-good + ≥30 real-bad per-kind promotion gate has not been passed.
 - Combined metrics mix 66.7% real GUIDE rows with 33.3% bootstrapped trap rows and are
   not a real-world accuracy estimate.
-- No AMD-Vi, ARM SMMUv3, DART or SPTM hardware claim; no EDR drop-in claim. The AI is
+- No AMD-Vi, ARM SMMUv3, DART or SPTM hardware claim; no EDR drop-in claim. No
+  VBS/HVCI-protected Windows guest compatibility claim (Hyper-V owns Ring -1
+  under VBS/HVCI; a third-party L0 cannot simply coexist with it). The AI is
   advisory only and deterministic VT-d/SPTM/Dom1 policy remains authoritative.
+- The model, saved 15-record trace, `telemetry.npz` and `training-report.json`
+  all predate SPTM v2 and were not retrained/regenerated; the live SPTM v2
+  transcript scores 17 records (`[2,2,1,1,3,256,4,1000]` → `0x2ed84`) with the
+  same frozen weights.
+
+## SPTM v2 — page ownership + 4K guest page tables (verified in QEMU TCG)
+
+SPTM v2 replaces the earlier 2 MiB guest identity map with real 4 KiB guest
+page tables and a composed ownership validator (`common/sptm.{c,h}`,
+`x86_64/guestmem.h`, `x86_64/main.c`, `x86_64/svm.c`).
+
+### Ownership states
+
+`common/sptm.h` defines seven states for every 4 KiB frame in `[0, 2 GiB)`:
+`FREE=0`, `GUEST_DATA=1`, `GUEST_CODE=2`, `GUEST_PT=3`, `AI_PRIVATE=4`,
+`DMA_ALLOWED=5`, `HV_PRIVATE=6`. Locked states (`HV_PRIVATE`, `AI_PRIVATE`,
+`GUEST_CODE`, `GUEST_PT`) cannot be reassigned by `sptm_set_range`;
+`DMA_ALLOWED` can only be entered from `FREE`/`GUEST_DATA` and can only revert
+to `GUEST_DATA`. `guestmem_mark_sptm()` marks HV RAM `[1 MiB, 8 MiB)` as
+`HV_PRIVATE` with the trap-ring frame carved out as `AI_PRIVATE`; Dom0 code
+(`0x800000..0x810000`) is `GUEST_CODE`, Dom0 data `GUEST_DATA`, and Dom0's 11
+guest-PT pages (`0x830000..0x83B000`) are `GUEST_PT`. Dom1's ring GPA window
+(`0x870000`), code (`0x880000..0x890000`), GDT/IDT (`0x8A0000..0x8A2000`) and
+64-page stack (`0x8F0000..0x930000`) are `AI_PRIVATE`; Dom1's 11 guest-PT
+pages (`0x8C0000..0x8CB000`) are `GUEST_PT`.
+
+### 4 KiB guest page tables
+
+`build_guest_tables()` builds two 4-level 4K tables in the same format:
+- Dom0: PML4 `0x830000`, PDPT `0x831000`, PD `0x832000`, 8 PTs
+  `0x833000..0x83B000` (11 `GUEST_PT` pages).
+- Dom1: PML4 `0x8C0000`, PDPT `0x8C1000`, PD `0x8C2000`, 8 PTs
+  `0x8C3000..0x8CB000` (11 `GUEST_PT` pages).
+
+They identity-map `[0x100000, 0x1000000)` with 4 KiB leaves; the low 1 MiB is
+non-present. Leaves are `P|RW|A|D` (`0x63`), `NX=0` only for code
+(`0x800000..0x810000` in Dom0, `0x880000..0x890000` in Dom1), `NX=1` for data
+and PT pages. A/D are pre-set and non-leaf entries are `P|RW|A|D` with `PS=0`
+(QEMU TCG's walker writes the D bit on every level for a store; real hardware
+ignores D on non-leaf entries). Guest `RW=1` is kept even on code and PT pages
+so guest tamper writes reach NPT/EPT and trap instead of being stopped by the
+guest's own page tables.
+
+### Second-level permissions and validation
+
+- NPT/EPT map guest code `R+X` (W=0), guest data `RW NX`, and every guest-PT
+  page **R-only NX with A|D pre-set** (`npt_pt_ro()` / EPT `0x1|NX`), so any
+  guest write to a page table traps. Dom1-private GPA ranges are unmapped in
+  Dom0's NPT/EPT (`Present=0`), including the ring window at `0x870000`.
+- `sptm_validate_guest_pt(guest_root, l2_root, domain, is_ept, &check)` walks
+  the guest 4-level table, requires every table page to be owned `GUEST_PT`,
+  rejects PS huge pages at any level, requires leaf `P|RW|A|D` (`0x63`) with no
+  reserved bits, composes each leaf with the 4-level NPT/EPT (4 KiB leaves
+  only; NPT needs U/S and A|D, EPT needs user and A|D), and enforces per-owner
+  permissions: `GUEST_CODE` guest-X / l2 R+X / no write; `GUEST_DATA` and
+  `DMA_ALLOWED` guest-NX / l2 RW NX; `GUEST_PT` guest-NX / l2 R-only NX; Dom1
+  `AI_PRIVATE` code vs data; no foreign owners. It reports
+  `leaves/mapped/dead/violations` and the first `err_gva`/`err_code`.
+- Four negative self-tests run before any guest: retarget a data leaf to the
+  code frame (`err_gva=0x810000 err_code=0x8`), NX-mark the code leaf
+  (`err_gva=0x800000 err_code=0x8`), set PS on Dom0 PD[4] (`err_gva=0x800000
+  err_code=0x3`), clear RW on the guest PT leaf (`err_gva=0x830000
+  err_code=0x4`). Live tables then validate clean: Dom0 `leaves=0xf00
+  mapped=0x7a2 dead=0x75e violations=0`; Dom1 `leaves=0xf00 mapped=0x5e
+  dead=0xea2 violations=0`.
+- Trap handling (SVM and Intel VMX copies) classifies NPF/EPT violations via
+  `sptm_check_access()` and prints the owner state: guest code write
+  (`0x800000`, `GUEST_CODE`), AI-private read (`0x870000`, `AI_PRIVATE`),
+  HV-RAM read (`0x100000`, `HV_PRIVATE`), guest-PT write (`0x832000`,
+  `GUEST_PT`). The PT-write path re-runs the validator after the trap and
+  requires the Dom0 tables to be unchanged (`leaves=0xf00 mapped=0x7a2
+  dead=0x75e violations=0`). An NPF trap-loop guard aborts (`[FAIL] NPF trap
+  loop detected`) if the same `gpa`/`err`/`rip` repeats more than 8 times.
+
+### QEMU TCG `ptw_translate` limitation (honest emulator note)
+
+QEMU 10.2.1 TCG cannot run a paged guest with R-only NPT guest-PT pages:
+`target/i386/tcg/system/excp_helper.c` `ptw_translate()` probes every guest PTE
+access with `probe_access_full_mmu(..., MMU_DATA_STORE, MMU_NESTED_IDX, ...)`.
+That probe is a *write* through NPT, so NPT must allow writes to the guest PT
+pages or every guest page walk faults with an NPF (`ptw_setl` only writes A/D
+when missing; real hardware with A/D pre-set only reads PTEs).
+
+The fix is explicit and TCG-only:
+- `qemu_tcg_detected()` checks CPUID.1:ECX[31] (hypervisor present) and leaf
+  `0x40000000` signature `"TCGTCGTCGTCG"` (`EBX=0x54474354`,
+  `ECX=0x43544743`, `EDX=0x47435447`).
+- Only when TCG is detected, `npt_set_pt_pages(..., rw=1)` flips the 11 Dom0 and
+  11 Dom1 guest-PT leaf entries in block 4's NPT PT from R-only NX to RW NX
+  (NX stays enforced) before Dom0/Dom1 launch, with loud `[INFO]` serial lines.
+  Real silicon keeps the strict R-only mapping; nothing is relaxed there.
+- Dom0's own `movb $0x63,(0x832000)` store therefore does **not** trap under
+  TCG (the page is NPT-RW for TCG's walker; the value `0x63` is already the
+  low byte of Dom0 PD[0], so the write is harmless). The live R-only PT-write
+  trap is instead verified by a dedicated 32-bit protected-mode **paging-off**
+  probe guest (`guest_ptprobe_entry`, CS selector `0x18` code32 descriptor in
+  the Dom0 GDT, `CR0=0x00010023` with `PG=0`, `CR4=0`, `EFER.SVME` only,
+  VMCB `vmcb_ptprobe` ASID 2 `tlb_ctl=1`): with paging off no TCG guest walk
+  occurs, so writing `0x63` to `0x832000` must NPF-write on the strict R-only
+  NPT mapping. On TCG, Dom0's 11 PT leaves are re-tightened to R-only NX after
+  Dom0 finishes and before the probe VMRUN; Dom1's NPT stays relaxed for TCG.
+  The probe's real NPF write trap runs the post-trap validator and is pushed
+  to the ring as record seq `0x11` via `hv_ring_push_untimed()` (it is a
+  hypervisor self-test, so it counts in the ring/Dom1 features but not in the
+  Dom0 burst-timing window; its VMMCALL `RAX=0x51A7` test exit is not pushed).
+- On real hardware (or KVM) the probe guest still runs on the strict R-only
+  mapping and Dom0's own store also traps; none of the TCG relaxation applies.
+
+SPTM v2 excerpt from the verified OVMF + AMD SVM + strict VT-d run above
+(full 143-line transcript in Part 2):
+
+```
+[PASS] NPT built (HV RAM unmapped, payload R+X, PT pages R-only NX)
+[PASS] SPTM validator rejects retargeted data->code leaf (0x810000->0x800000) err_gva=0x810000 err_code=0x8
+[PASS] SPTM validator rejects NX-marked code leaf (0x800000) err_gva=0x800000 err_code=0x8
+[PASS] SPTM validator rejects PS huge page in guest PD[4] err_gva=0x800000 err_code=0x3
+[PASS] SPTM validator rejects non-writable guest PT leaf (0x830000) err_gva=0x830000 err_code=0x4
+[PASS] SPTM validator Dom0 tables leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0
+[PASS] SPTM validator Dom1 tables leaves=0xf00 mapped=0x5e dead=0xea2 violations=0
+[INFO] QEMU TCG detected: Dom0/Dom1 PT pages mapped RW NX in NPT for paged guests
+       (TCG page walker probes PTEs with write access; R-only NPT PT trap
+        is verified live by the paging-off probe guest after Dom0)
+...
+  sptm_state=0x2 (GUEST_CODE)
+[PASS] NPF write violation trapped (R+X code locked)
+  gpa=0x800000
+  sptm_state=0x4 (AI_PRIVATE)
+[PASS] NPF read violation trapped (Dom1 AI-private page hidden)
+  gpa=0x870000
+  sptm_state=0x6 (HV_PRIVATE)
+[PASS] NPF read violation trapped (hypervisor RAM hidden)
+  gpa=0x100000
+[PASS] MILESTONE1 COMPLETE (SVM)
+[PASS] MILESTONE2 COMPLETE (SVM)
+[INFO] QEMU TCG: Dom0 PT pages re-tightened to R-only NX in NPT before probe guest
+[PASS] VMRUN launching 32-bit paging-off PT-write probe guest (strict R-only NPT PT)
+  sptm_state=0x3 (GUEST_PT)
+[PASS] NPF write violation trapped (guest page table R-only in NPT)
+  gpa=0x832000
+[PASS] SPTM v2 post-trap validator: Dom0 tables unchanged (leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)
+[PASS] PT-probe guest VMMCALL exit
+[PASS] SPTM v2 live PT-write trap verified (GUEST_PT page R-only in NPT, tables unchanged)
+[HV] telemetry trap_count=0x9 burst_rate_us=0x1a8 pm_port=0x608
+...
+[HV] TRACE seq=0x11 type=0x1 reason=0x400 gpa=0x832000 aux=0x100000007 dt_ticks=0x0
+[HV] TRACE_END count=0x11
+[SENTINEL] launching Dom1 watchdog (SVM)...
+...
+[DOM1] AI features npf_read=0x0000000000000002 npf_write=0x0000000000000002 lstar_wr=0x0000000000000001 dma_f=0x0000000000000001 class_mm=0x0000000000000003 burst_us=0x0000000000000100 tamper=0x0000000000000004 entity=0x00000000000003e8
+[DOM1] AI anomaly score=1000/1000 logit_q12=0x000000000002ed84 threshold_q12=0x0000000000002e8f anomalous=1 (advisory; deterministic policy + SPTM/VT-d authoritative)
+```
+
+### Honest limits (SPTM v2)
+
+- Verified in **QEMU TCG only** (`-cpu EPYC,+svm`, `-device intel-iommu`,
+  OVMF). Real-silicon AMD-V/AMD-Vi and Intel VMX/VT-d validation is still
+  outstanding; the Intel VMX copy of SPTM v2 compiles and runs the same
+  validator self-tests in code but cannot execute VMXON on the dev PC
+  (Hyper-V nested `IA32_FEATURE_CONTROL` lock, above).
+- The R-only NPT guest-PT enforcement cannot be exercised on a *paged* guest
+  under QEMU TCG by construction (`ptw_translate` above). It is verified live
+  by the paging-off probe guest on the strict NPT mapping, and the same
+  builders program EPT R-only NX on the Intel path (compiled, not executed).
+- ARM64's SPTM marks were renamed to the shared v2 states and the trap-ring
+  frame is carved out as `AI_PRIVATE`, but the ARM64 port still uses its
+  existing stage-2 layout (no 4K guest-PT validator run yet); no ARM SPTM v2
+  claim is made.
+- No AMD-Vi, ARM SMMUv3, Apple DART or Apple SPTM hardware claim; this is an
+  SPTM-inspired ownership model, not Apple's SPTM. No VBS/HVCI-protected
+  Windows guest compatibility claim (Hyper-V owns Ring -1 there; a third-party
+  L0 cannot simply coexist with VBS/HVCI), and no EDR drop-in claim.
 
 ## TCG check (measured 2026-12-21, for the record)
 
