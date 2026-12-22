@@ -4,6 +4,7 @@
 #include "vmx.h"
 #include "vtd.h"
 #include "pci.h"
+#include "acpi.h"
 #include "guestmem.h"
 #include "../common/ringbuf.h"
 #include "../common/sptm.h"
@@ -21,12 +22,46 @@ extern void dom1_entry(void);
 struct trap_ring trap_ring __attribute__((aligned(4096)));
 static uint64_t trap_seq;
 int current_domain; /* 0 = main guest, 1 = Dom1 (shared with svm.c) */
+/* Part 3 telemetry timing: ACPI PM timer (3.579545 MHz, 24-bit) timestamps
+ * each non-probe trap pushed during the Dom0 run; the mean inter-trap gap in
+ * microseconds is written to the shared ring page (telemetry_area) before
+ * Dom1 launches. PM timer ticks are 1e6/3579545 us. */
+static uint16_t pm_port;
+static int pm_probed;
+static uint32_t pm_first, pm_last, trap_timed;
 static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
     struct trap_record rec = { .type=type, .reason=(uint32_t)reason, .gpa=gpa, .guest_rip=rip, .aux=aux, .seq=++trap_seq };
     ring_try_push(&trap_ring, &rec);
+    if (type != RING_TYPE_DEVICE_PROBE) {
+        if (!pm_probed) { pm_port = acpi_pm_timer_port(); pm_probed = 1; }
+        if (pm_port) {
+            uint32_t now = acpi_pm_timer_read(pm_port);
+            if (trap_timed == 0) pm_first = now;
+            pm_last = now;
+            trap_timed++;
+        }
+    }
 }
 void hv_ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
     ring_push(type, reason, gpa, aux, rip);
+}
+
+/* Compute the Dom0 trap-burst timing and publish it to Dom1 (shared ring page
+ * offset TELEMETRY_AREA_OFFSET). Called after Dom0 ends, before Dom1 launches. */
+void hv_telemetry_finalize(void)
+{
+    uint32_t us = 0;
+    if (trap_timed >= 2) {
+        uint32_t ticks = (pm_last - pm_first) & 0x00FFFFFFu; /* 24-bit wrap */
+        uint64_t total_us = ((uint64_t)ticks * 1000000ULL) / 3579545ULL;
+        us = (uint32_t)(total_us / (uint64_t)(trap_timed - 1));
+    }
+    trap_ring.telemetry.trap_count = trap_timed;
+    trap_ring.telemetry.burst_rate_us = us;
+    serial_print_hex("[HV] telemetry trap_count=", trap_timed);
+    serial_print_hex(" burst_rate_us=", us);
+    serial_print_hex(" pm_port=", pm_port);
+    serial_puts("\n");
 }
 
 /* IOMMU gatekeeper probe: enumerate PCI bus 0 and queue one DEVICE_PROBE
@@ -261,7 +296,10 @@ int vmexit_dispatch(struct guest_regs *r){
         if (vmw(VMCS_GUEST_RIP, rip + ilen, "guest_rip_advance")!=0) return 1;
         return 0; /* resume */
     }
-    if (vtd_present()) vtd_poll_faults();
+    if (vtd_present()) {
+        int faults = vtd_poll_faults();
+        if (faults > 0) ring_push(RING_TYPE_DMA_FAULT, 0, 0, 0, rip);
+    }
     if (reason == EXIT_REASON_MSR_WRITE){
         /* Exit qualification = MSR index. Suppress the write (do not relay to hardware). */
         ring_push(2, reason, qual, 0, rip);
@@ -614,6 +652,7 @@ void kmain(void){
     serial_puts("[PASS] MILESTONE1 COMPLETE\n");
 
     /* Milestone 3: launch Dom1 watchdog domain (separate EPTP + VMCS). */
+    hv_telemetry_finalize();
     build_dom1_ept();
     current_domain = 1;
     serial_puts("[SENTINEL] launching Dom1 watchdog...\n");

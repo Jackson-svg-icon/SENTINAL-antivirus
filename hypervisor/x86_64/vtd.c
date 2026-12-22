@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include "serial.h"
 #include "vtd.h"
+#include "acpi.h"
 #include "../common/sptm.h"
 #include "../common/ringbuf.h"
 
@@ -45,132 +46,6 @@ static void mmio_w32(uint32_t off, uint32_t v){ *(volatile uint32_t *)(vtd_base 
 static uint64_t mmio_r64(uint32_t off){ return *(volatile uint64_t *)(vtd_base + off); }
 static void mmio_w64(uint32_t off, uint64_t v){ *(volatile uint64_t *)(vtd_base + off) = v; }
 
-static int rsdp_checksum_ok(const char *p)
-{
-    uint32_t sum = 0;
-    for (int i = 0; i < 20; i++) sum += (uint8_t)p[i];
-    return (sum % 256) == 0;
-}
-
-/* fw_cfg PIO reader (ports 0x510/0x511): fetch a named file into buf.
-   Firmware-independent RSDP source: QEMU exposes "etc/acpi/rsdp" even when
-   no BIOS ran to copy ACPI tables into RAM (PVH boot). Returns byte count. */
-static uint8_t fwcfg_rsdp_buf[64];
-static inline void fwcfg_out_port(uint16_t port, uint16_t v){
-    __asm__ volatile("outw %0,%1" :: "a"(v), "d"(port));
-}
-static inline uint8_t fwcfg_in_port(uint16_t port){
-    uint8_t b;
-    __asm__ volatile("inb %1,%b0" : "=a"(b) : "d"(port));
-    return b;
-}
-static const char *find_rsdp_fwcfg(void)
-{
-    /* Read file directory (selector 0x19): u32be count, then 64-byte entries. */
-    fwcfg_out_port(0x510, 0x19);
-    uint32_t count = 0;
-    for (int i = 0; i < 4; i++) {
-        uint8_t b = fwcfg_in_port(0x511);
-        count = (count << 8) | b;
-    }
-    if (count == 0 || count > 512) return NULL;
-    for (uint32_t e = 0; e < count; e++) {
-        uint8_t ent[64];
-        for (int i = 0; i < 64; i++) {
-            ent[i] = fwcfg_in_port(0x511);
-        }
-        uint32_t size = ((uint32_t)ent[0] << 24) | ((uint32_t)ent[1] << 16) |
-                        ((uint32_t)ent[2] << 8) | ent[3];
-        uint16_t sel = (uint16_t)(((uint16_t)ent[4] << 8) | ent[5]);
-        const char *want = "etc/acpi/rsdp";
-        int match = 1;
-        for (int i = 0; want[i]; i++) if (ent[8 + i] != (uint8_t)want[i]) { match = 0; break; }
-        if (!match || ent[8 + 13] != 0) continue;
-        if (size > sizeof(fwcfg_rsdp_buf)) return NULL;
-        fwcfg_out_port(0x510, sel);
-        for (uint32_t i = 0; i < size; i++) {
-            fwcfg_rsdp_buf[i] = fwcfg_in_port(0x511);
-        }
-        /* NOTE: QEMU's fw_cfg "etc/acpi/rsdp" blob is unpatched (checksum and
-           RSDT address are filled by firmware's ACPI linker-loader), so it only
-           passes the checksum test after firmware boot. Without firmware (PVH
-           direct boot) no RSDP exists in RAM; use OVMF+GRUB-EFI for VT-d tests. */
-        if (rsdp_checksum_ok((const char *)fwcfg_rsdp_buf))
-            return (const char *)fwcfg_rsdp_buf;
-        return NULL;
-    }
-    return NULL;
-}
-
-static uint64_t fwcfg_ram_size(void)
-{
-    uint8_t b[8];
-    fwcfg_out_port(0x510, 0x0003); /* FW_CFG_RAM_SIZE: 8 bytes LE */
-    for (int i = 0; i < 8; i++) b[i] = fwcfg_in_port(0x511);
-    uint64_t v = 0;
-    for (int i = 7; i >= 0; i--) v = (v << 8) | b[i];
-    if (v < 0x1000000ULL || v > 0x40000000ULL) v = 0x20000000ULL; /* clamp 512 MiB */
-    return v;
-}
-
-static int rsdp_sig_ok(const char *p)
-{
-    return p[0]=='R' && p[1]=='S' && p[2]=='D' && p[3]==' ' &&
-           p[4]=='P' && p[5]=='T' && p[6]=='R' && p[7]==' ' && rsdp_checksum_ok(p);
-}
-
-static const char *find_rsdp(void)
-{
-    const char *fw = find_rsdp_fwcfg();
-    if (fw) return fw;
-    /* 1) EBDA (BIOS boot) and low 1 MiB. */
-    volatile uint16_t *ebda_seg = (volatile uint16_t *)0x40E;
-    uint32_t bases[2];
-    bases[0] = ((uint32_t)*ebda_seg) << 4;
-    bases[1] = 0xE0000;
-    for (int b = 0; b < 2; b++) {
-        for (uint32_t off = 0; off < 0x10000; off += 16) {
-            const char *p = (const char *)(uintptr_t)(bases[b] + off);
-            if (rsdp_sig_ok(p)) return p;
-            if (b == 0 && off > 0x400) break; /* EBDA is ~1 KiB */
-        }
-    }
-    /* 2) Firmware RAM scan (OVMF places the patched RSDP near the top of low
-       RAM, beyond the 128 MiB mark). Top-down: ACPI blobs live high. */
-    uint64_t ram = fwcfg_ram_size();
-    for (uint64_t addr = (ram - 16) & ~15ULL; addr >= 0x100000ULL; addr -= 16) {
-        const char *p = (const char *)(uintptr_t)addr;
-        if (rsdp_sig_ok(p)) return p;
-    }
-    return NULL;
-}
-
-static const uint8_t *find_dmar(const char *rsdp)
-{
-    uint8_t rev = (uint8_t)rsdp[15];
-    uint64_t tbl_addr;
-    int is_xsdt = 0;
-    if (rev >= 2) {
-        tbl_addr = *(volatile uint64_t *)(rsdp + 24);
-        is_xsdt = 1;
-    } else {
-        tbl_addr = *(volatile uint32_t *)(rsdp + 16);
-    }
-    if (tbl_addr == 0 || tbl_addr >= 0x100000000ULL) return NULL;
-    const uint8_t *tbl = (const uint8_t *)(uintptr_t)tbl_addr;
-    uint32_t len = *(volatile uint32_t *)(tbl + 4);
-    if (len < 36) return NULL;
-    uint32_t count = (len - 36) / (is_xsdt ? 8 : 4);
-    for (uint32_t i = 0; i < count; i++) {
-        uint64_t a = is_xsdt ? *(volatile uint64_t *)(tbl + 36 + i * 8)
-                              : *(volatile uint32_t *)(tbl + 36 + i * 4);
-        if (a == 0 || a >= 0x100000000ULL) continue;
-        const uint8_t *t = (const uint8_t *)(uintptr_t)a;
-        if (t[0]=='D' && t[1]=='M' && t[2]=='A' && t[3]=='R') return t;
-    }
-    return NULL;
-}
-
 static int poll_gsts(uint32_t bit, uint32_t toggle_at_start)
 {
     (void)toggle_at_start;
@@ -182,9 +57,9 @@ static int poll_gsts(uint32_t bit, uint32_t toggle_at_start)
 
 int vtd_init(void)
 {
-    const char *rsdp = find_rsdp();
+    const uint8_t *rsdp = acpi_find_rsdp();
     if (!rsdp) { serial_puts("[VTD] no RSDP found (ACPI scan)\n"); return 1; }
-    const uint8_t *dmar = find_dmar(rsdp);
+    const uint8_t *dmar = acpi_find_table(rsdp, "DMAR");
     if (!dmar) { serial_puts("[VTD] no DMAR table (add -device intel-iommu to QEMU)\n"); return 1; }
     /* DMAR: 36B ACPI header + Width(1) Flags(1) Reserved[10] = structures at +48.
        DRHD: Type u16@+0, Length u16@+2, Flags u8@+4, Reserved u8@+5,
@@ -311,8 +186,8 @@ int vtd_ctx_readback(uint16_t bus, uint8_t devfn, uint64_t *lo, uint64_t *hi)
 int vtd_apply_verdicts(const void *ring_page)
 {
     if (!vtd_ready || !ring_page) return 0;
-    const volatile struct verdict_area *va =
-        (const volatile struct verdict_area *)((const uint8_t *)ring_page + VERDICT_AREA_OFFSET);
+    const struct trap_ring *ring = (const struct trap_ring *)ring_page;
+    const volatile struct verdict_area *va = &ring->verdicts;
     uint32_t count = va->count;
     if (count > VERDICT_MAX) count = VERDICT_MAX;
     int allowed = 0, quarantined = 0, failed = 0;

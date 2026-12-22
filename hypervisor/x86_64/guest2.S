@@ -1,11 +1,20 @@
-/* Dom1 watchdog payload (x86, guest Ring 0, own EPTP domain).
- * Polls shared trap ring at GPA 0x870000 (head@+0, tail@+4, slots@+8, 40-byte
- * records: type(u32),reason(u32),gpa(u64),rip(u64),aux(u64),seq(u64)).
- * Prints each record to COM1. For DEVICE_PROBE records (type 4) apply the
+/* Dom1 watchdog payload (x86 VMX variant): poll ring at GPA 0x870000, print
+ * records to COM1. For DEVICE_PROBE records (type 4) apply the deterministic
  * device policy (allow base class 0x06 bridge / 0x03 display / 0x01 mass
  * storage, quarantine everything else) and write a verdict entry at
- * 0x870C00+8+idx*16. Count only non-device records; after 4 traps set
- * verdict_area.done and VMCALL(0xDEAD) to the host. */
+ * 0x870C00+8+idx*16. Count only non-device records; after 4 traps:
+ *   - accumulate Part 3 telemetry features on the stack
+ *       [rsp+0]  npf_read_faults      (type 1, aux bit1 clear)
+ *       [rsp+4]  npf_write_faults     (type 1, aux bit1 set)
+ *       [rsp+8]  lstar_msr_writes     (type 2, gpa == 0xC0000082, aux == 1)
+ *       [rsp+12] dma_faults           (type 5)
+ *       [rsp+16] device_class_mismatch(number of quarantined probes)
+ *       [rsp+20] burst_rate_us        (telemetry_area at 0x870E04)
+ *   - call the compiled-in integer model (watchdog_ai_score /
+ *     watchdog_ai_logit_q12, linked into .guest2.text) and print the score
+ *   - set verdict_area.done and VMMCALL(0xDEAD)
+ * The AI score is advisory only: the deterministic device policy above and
+ * the hypervisor's SPTM/VT-d enforcement remain authoritative. */
     .section .guest2, "ax"
     .code64
     .global dom1_entry
@@ -15,23 +24,26 @@ dom1_entry:
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %ss
+    sub $64, %rsp                   /* feature frame for the C model */
+    movq $0, 0(%rsp)                /* npf_read_faults + npf_write_faults */
+    movq $0, 8(%rsp)                /* lstar_msr_writes + dma_faults */
+    movq $0, 16(%rsp)               /* device_class_mismatch + burst_rate_us */
     xor %r12, %r12                  /* non-device trap count */
     xor %r10, %r10                  /* verdict index */
 .Ld_loop:
-    movabs $0x870000, %rbx          /* ring base */
-    mov (%rbx), %eax                /* head */
-    mov 4(%rbx), %ecx               /* tail */
+    movabs $0x870000, %rbx
+    mov (%rbx), %eax
+    mov 4(%rbx), %ecx
     cmp %ecx, %eax
     je .Ld_loop
-    /* slot = ring + 8 + tail*40 */
     mov %ecx, %eax
     imul $40, %rax
     lea 8(%rbx,%rax,1), %rsi
-    mov (%rsi), %r13                /* type */
-    mov 4(%rsi), %r14d              /* reason */
-    mov 8(%rsi), %r15               /* gpa (BDF for device probes) */
-    mov 24(%rsi), %r9               /* aux = PCI class code (device probes) */
-    mov 32(%rsi), %r8               /* seq */
+    mov (%rsi), %r13
+    mov 4(%rsi), %r14d
+    mov 8(%rsi), %r15
+    mov 24(%rsi), %r9               /* aux = exit_info_1 / class code */
+    mov 32(%rsi), %r8
     lea .Ld_msg(%rip), %rsi
     call .Ld_prints
     mov %r13d, %eax
@@ -50,6 +62,35 @@ dom1_entry:
     call .Ld_printhex64
     lea .Ld_nl(%rip), %rsi
     call .Ld_prints
+
+    /* ---- feature accumulation (deterministic telemetry counters) ---- */
+    cmp $1, %r13d                   /* NPF violation */
+    je .Ld_feat_npf
+    cmp $2, %r13d                   /* MSR intercept */
+    je .Ld_feat_msr
+    cmp $5, %r13d                   /* VT-d DMA fault */
+    je .Ld_feat_dma
+    jmp .Ld_feat_done
+.Ld_feat_npf:
+    test $2, %r9d                   /* exit_info_1 bit1 = write */
+    jnz .Ld_feat_npf_w
+    incl 0(%rsp)
+    jmp .Ld_feat_done
+.Ld_feat_npf_w:
+    incl 4(%rsp)
+    jmp .Ld_feat_done
+.Ld_feat_msr:
+    movabs $0xC0000082, %rax        /* IA32_LSTAR */
+    cmp %rax, %r15
+    jne .Ld_feat_done
+    cmp $1, %r9d                    /* is_write */
+    jne .Ld_feat_done
+    incl 8(%rsp)
+    jmp .Ld_feat_done
+.Ld_feat_dma:
+    incl 12(%rsp)
+.Ld_feat_done:
+
     movabs $0x870000, %rbx
     mov 4(%rbx), %ecx
     inc %ecx
@@ -63,10 +104,60 @@ dom1_entry:
     inc %r12
     cmp $4, %r12
     jb .Ld_loop
+
+    /* ---- all traps consumed: publish verdicts + run the AI score ---- */
     movabs $0x870000, %rbx
+    mov 0xE04(%rbx), %eax           /* telemetry_area.burst_rate_us */
+    mov %eax, 20(%rsp)
     movl $1, 0xC04(%rbx)            /* verdict_area.done = 1 */
     lea .Ld_done(%rip), %rsi
     call .Ld_prints
+
+    lea .Ld_ai_feat(%rip), %rsi
+    call .Ld_prints
+    mov 0(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f2(%rip), %rsi
+    call .Ld_prints
+    mov 4(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f3(%rip), %rsi
+    call .Ld_prints
+    mov 8(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f4(%rip), %rsi
+    call .Ld_prints
+    mov 12(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f5(%rip), %rsi
+    call .Ld_prints
+    mov 16(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f6(%rip), %rsi
+    call .Ld_prints
+    mov 20(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_nl(%rip), %rsi
+    call .Ld_prints
+
+    mov %rsp, %rdi                  /* &features on the Dom1 stack */
+    call watchdog_ai_logit_q12
+    mov %eax, %r14d                 /* logit_q12 (callee-saved r14) */
+    mov %rsp, %rdi
+    call watchdog_ai_score
+    mov %eax, %r13d                 /* score 0..1000 (callee-saved r13) */
+
+    lea .Ld_ai_score(%rip), %rsi
+    call .Ld_prints
+    mov %r13, %rax
+    call .Ld_printdec
+    lea .Ld_ai_logit(%rip), %rsi
+    call .Ld_prints
+    mov %r14, %rax
+    call .Ld_printhex64
+    lea .Ld_ai_note(%rip), %rsi
+    call .Ld_prints
+
     mov $0xDEAD, %eax
     vmcall
 .Ld_hang:
@@ -86,6 +177,7 @@ dom1_entry:
     je .Ld_allow
     cmp $0x01, %eax                 /* mass storage */
     je .Ld_allow
+    incl 16(%rsp)                   /* device_class_mismatch++ (quarantined) */
     jmp .Ld_store
 .Ld_allow:
     mov $1, %r11d                   /* VERDICT_ALLOW */
@@ -121,7 +213,7 @@ dom1_entry:
     call .Ld_prints
     jmp .Ld_loop
 
-/* rsi = string; clobbers rax,rdx,rsi */
+/* rsi = string; clobbers rax,rdx,rsi; preserves rbx and callee-saved regs */
 .Ld_prints:
     push %rbx
     mov %rsi, %rbx
@@ -176,6 +268,48 @@ dom1_entry:
     jge .Ld_h_loop
     ret
 
+/* rax = unsigned value; prints decimal without leading zeros.
+   Preserves rbx/rsi/rcx/rdx (callee-saved style for our asm helpers). */
+.Ld_printdec:
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    sub $32, %rsp
+    lea 31(%rsp), %rsi
+    movb $0, (%rsi)
+    mov $10, %rcx
+.Ld_dec_loop:
+    xor %rdx, %rdx
+    div %rcx
+    add $'0', %dl
+    dec %rsi
+    mov %dl, (%rsi)
+    test %rax, %rax
+    jnz .Ld_dec_loop
+.Ld_dec_out:
+    movzbl (%rsi), %eax
+    test %al, %al
+    jz .Ld_dec_done
+    push %rax
+.Ld_dec_wait:
+    mov $0x3FD, %dx
+    inb %dx, %al
+    test $0x20, %al
+    jz .Ld_dec_wait
+    pop %rax
+    mov $0x3F8, %dx
+    outb %al, %dx
+    inc %rsi
+    jmp .Ld_dec_out
+.Ld_dec_done:
+    add $32, %rsp
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    ret
+
 .Ld_msg:  .asciz "[DOM1] trap type=0x"
 .Ld_msg2: .asciz " reason=0x"
 .Ld_msg3: .asciz " gpa=0x"
@@ -186,3 +320,12 @@ dom1_entry:
 .Ld_vallow:.asciz " -> allow\n"
 .Ld_vquar: .asciz " -> quarantine\n"
 .Ld_done: .asciz "[DOM1] watchdog consumed all traps, signalling host\n"
+.Ld_ai_feat: .asciz "[DOM1] AI features npf_read=0x"
+.Ld_ai_f2:   .asciz " npf_write=0x"
+.Ld_ai_f3:   .asciz " lstar_wr=0x"
+.Ld_ai_f4:   .asciz " dma_f=0x"
+.Ld_ai_f5:   .asciz " class_mm=0x"
+.Ld_ai_f6:   .asciz " burst_us=0x"
+.Ld_ai_score:.asciz "[DOM1] AI anomaly score="
+.Ld_ai_logit:.asciz "/1000 logit_q12=0x"
+.Ld_ai_note: .asciz " (advisory; deterministic policy + SPTM/VT-d authoritative)\n"

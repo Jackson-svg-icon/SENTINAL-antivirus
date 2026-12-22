@@ -1,0 +1,105 @@
+{
+  "dataset": "telemetry.npz",
+  "dataset_sha256": "9e4980e22b04fa963426690dacd0dfaef345a8c9144922935cb9a18335a0cdba",
+  "rows": 200000,
+  "benign": 100000,
+  "anomalous": 100000,
+  "features": [
+    "npf_read_faults",
+    "npf_write_faults",
+    "lstar_msr_writes",
+    "dma_faults",
+    "device_class_mismatch",
+    "burst_rate_us"
+  ],
+  "promoted": false,
+  "promotion_note": "synthetic data only; real-data gate (>=30 real-good and >=30 real-bad rows per kind) not met",
+  "split": {
+    "train": 160000,
+    "val": 20000,
+    "test": 20000
+  },
+  "model": {
+    "type": "MLP 6->ReLU(hidden)->1",
+    "hidden": 24,
+    "params": 193,
+    "epochs": 40,
+    "batch": 4096,
+    "lr": 0.003,
+    "optimizer": "Adam + cosine annealing",
+    "seed": 2026
+  },
+  "environment": {
+    "python": "3.14.4",
+    "numpy": "2.5.5",
+    "torch": "2.9.1+cu126",
+    "cuda_available": true,
+    "cuda_version": "12.6",
+    "device": "Quadro P600"
+  },
+  "train_seconds": 5.133,
+  "float_val": {
+    "accuracy": 0.9909,
+    "precision": 0.991558,
+    "recall": 0.990165,
+    "f1": 0.990861,
+    "confusion": {
+      "tp": 9866,
+      "tn": 9952,
+      "fp": 84,
+      "fn": 98
+    }
+  },
+  "float_test": {
+    "accuracy": 0.99135,
+    "precision": 0.992395,
+    "recall": 0.990314,
+    "f1": 0.991353,
+    "confusion": {
+      "tp": 9917,
+      "tn": 9910,
+      "fp": 76,
+      "fn": 97
+    }
+  },
+  "quantized_val": {
+    "accuracy": 0.9909,
+    "precision": 0.991558,
+    "recall": 0.990165,
+    "f1": 0.990861,
+    "confusion": {
+      "tp": 9866,
+      "tn": 9952,
+      "fp": 84,
+      "fn": 98
+    }
+  },
+  "quantized_test": {
+    "accuracy": 0.99135,
+    "precision": 0.992395,
+    "recall": 0.990314,
+    "f1": 0.991353,
+    "confusion": {
+      "tp": 9917,
+      "tn": 9910,
+      "fp": 76,
+      "fn": 97
+    }
+  },
+  "quantization": {
+    "scheme": "Q20 layer-1 (folded normalization), Q12 layer-2 + 257xQ12 sigmoid LUT",
+    "q1": 20,
+    "q": 12,
+    "scale": 4096,
+    "weights_sha256": "5214ad0ea4d065c44e054cbf4c08a343790b3a42285b14710621eee5c4e128db",
+    "logit_abs_diff_mean": 1.55751,
+    "logit_abs_diff_p50": 1.367188,
+    "logit_abs_diff_p99": 5.664102,
+    "logit_abs_diff_max": 19.625,
+    "score_abs_diff_mean": 0.0408,
+    "score_abs_diff_p99": 1.0,
+    "score_abs_diff_max": 1,
+    "test_score_ge500_anomalous": 9993,
+    "test_rows_anomalous": 10014
+  }
+}

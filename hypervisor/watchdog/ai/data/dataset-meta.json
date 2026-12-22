@@ -1,0 +1,35 @@
+{
+  "file": "telemetry.npz",
+  "sha256": "9e4980e22b04fa963426690dacd0dfaef345a8c9144922935cb9a18335a0cdba",
+  "rows": 200000,
+  "features": [
+    "npf_read_faults",
+    "npf_write_faults",
+    "lstar_msr_writes",
+    "dma_faults",
+    "device_class_mismatch",
+    "burst_rate_us"
+  ],
+  "benign": 100000,
+  "anomalous": 100000,
+  "seed": 2026,
+  "seed_hex": "0x7ea",
+  "generator": "gen_telemetry.py (synthetic, deterministic, integer-valued features)",
+  "promoted": false,
+  "benign_mean": {
+    "npf_read_faults": 0.06976,
+    "npf_write_faults": 0.02955,
+    "lstar_msr_writes": 0.01056,
+    "dma_faults": 0.02056,
+    "device_class_mismatch": 0.0201,
+    "burst_rate_us": 1717.578613
+  },
+  "anomalous_mean": {
+    "npf_read_faults": 1.93658,
+    "npf_write_faults": 1.69851,
+    "lstar_msr_writes": 0.75119,
+    "dma_faults": 1.40565,
+    "device_class_mismatch": 0.24964,
+    "burst_rate_us": 135.117157
+  }
+}

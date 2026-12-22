@@ -18,6 +18,7 @@ extern void build_guest_tables(void);
 extern void svm_launch_loop(void);
 extern uint64_t svm_vmcb_pa;
 extern void hv_probe_pci_devices(void);
+extern void hv_telemetry_finalize(void);
 
 static struct vmcb vmcb_main __attribute__((aligned(4096)));
 static struct vmcb vmcb_dom1 __attribute__((aligned(4096)));
@@ -236,7 +237,11 @@ int svm_dispatch(uint64_t guest_rcx)
     struct vmcb_control *c = &active_vmcb->control;
     uint64_t guest_rax = active_vmcb->save.rax; /* guest RAX saved in VMCB */
     uint64_t code = c->exit_code;
-    if (vtd_present()) vtd_poll_faults();
+    if (vtd_present()) {
+        int faults = vtd_poll_faults();
+        if (faults > 0)
+            hv_ring_push(RING_TYPE_DMA_FAULT, 0, 0, 0, active_vmcb->save.rip);
+    }
 
     if (code == SVM_EXITCODE_VMMCALL) {
         hv_ring_push(3, code, 0, guest_rax, active_vmcb->save.rip);
@@ -352,6 +357,7 @@ void svm_main(uint64_t cr0_adj, uint64_t cr4_adj)
     serial_puts("[PASS] VMRUN launching Dom0 guest (NPT isolation active)\n");
     svm_launch_loop();
 
+    hv_telemetry_finalize();
     serial_puts("[SENTINEL] launching Dom1 watchdog (SVM)...\n");
     setup_vmcb(&vmcb_dom1, (uint64_t)(uintptr_t)&dom1_entry, 0x8F8000ULL, pa(dom1_npt_root),
                DOM1_GDT_GPA, DOM1_IDT_GPA);

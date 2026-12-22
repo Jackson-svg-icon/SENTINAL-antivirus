@@ -5,10 +5,12 @@
 CC      ?= gcc
 LD      := ld
 CFLAGS  := -ffreestanding -nostdlib -nostartfiles -m64 -mno-red-zone -mno-sse -mno-mmx -mno-avx \
-           -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -O2 -I../common
+           -fno-builtin -fno-stack-protector -fno-pie -fno-asynchronous-unwind-tables \
+           -fno-unwind-tables -fno-jump-tables -Wall -Wextra -O2 -I../common
 LDFLAGS := -T linker.ld -nostdlib -static --no-relax
-OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o vtd.o pci.o sptm.o pvh.o svm.o svm_launch.o
-OBJS_SVM := boot.o main.o serial.o vmx.o guest_svm.o guest2_svm.o vtd.o pci.o sptm.o pvh.o svm.o svm_launch.o
+AI_OBJ  := ../watchdog/ai/watchdog_ai.o
+OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o vtd.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o $(AI_OBJ)
+OBJS_SVM := boot.o main.o serial.o vmx.o guest_svm.o guest2_svm.o vtd.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o $(AI_OBJ)
 VPATH   := ../common
 QEMU_BIN ?= qemu-system-x86_64
 QEMU_LDIR ?= $(HOME)/qemu-root/usr/share/qemu
@@ -83,6 +85,6 @@ run-svm-efi: svm-efi.iso
 	  -cdrom svm-efi.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
 
 clean:
-	rm -rf iso iso-efi *.o kernel.elf kernel_svm.elf sentinel.iso sentinel-efi.iso svm-efi.iso
+	rm -rf iso iso-efi *.o kernel.elf kernel_svm.elf sentinel.iso sentinel-efi.iso svm-efi.iso $(AI_OBJ)
 
 .PHONY: all run run-svm-tcg run-svm-efi clean

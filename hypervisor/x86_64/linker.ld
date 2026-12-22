@@ -55,11 +55,16 @@ SECTIONS
     } :data
     __guest_end = .;
 
-    /* Dom1 watchdog payload at 0x880000 (separate EPTP domain, Milestone 3). */
+    /* Dom1 watchdog payload at 0x880000 (separate EPTP domain, Milestone 3).
+       guest2.S/guest2_svm.S code + the compiled-in Part 3 AI inference
+       (.guest2.text / .guest2.ro: quantized weights + sigmoid LUT). */
     . = 0x880000;
     __dom1_start = .;
     .guest2_payload : {
         *(.guest2)
+        *(.guest2.text)
+        *(.guest2.ro)
     } :data
     __dom1_end = .;
+    ASSERT(__dom1_end <= 0x890000, "Dom1 payload exceeds the 64 KiB RX window mapped in Dom1 NPT")
 }

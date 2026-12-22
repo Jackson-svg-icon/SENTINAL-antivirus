@@ -1,8 +1,13 @@
 #pragma once
 #include <stdint.h>
-/* Raw binary shared-memory ring buffer: VMX-root producer -> Dom1 watchdog consumer.
- * No JSON, no filesystem, no locks: single-producer/single-consumer with release/acquire
- * head/tail indices over volatile shared physical memory. One record per trap event. */
+/* Raw binary shared-memory ring buffer: VMX-root/SVM/EL2 producer -> Dom1
+ * watchdog consumer. No JSON, no filesystem, no locks: single-producer /
+ * single-consumer with release/acquire head/tail indices over volatile shared
+ * physical memory. One record per trap event.
+ *
+ * The whole structure is exactly one 4 KiB page: trap ring, Dom1 device
+ * verdicts and the hypervisor-written telemetry timing all live in this one
+ * page (mapped RW at GPA 0x870000 in Dom1's second-level tables). */
 
 /* Trap record types. */
 #define RING_TYPE_EPT_VIOLATION 1u /* EPT/NPT violation (stage-2 fault) */
@@ -13,6 +18,7 @@
                                       reason = (vendor<<16) | device,
                                       aux = class code dword (rev | prog-if<<8 |
                                             subclass<<16 | base_class<<24) */
+#define RING_TYPE_DMA_FAULT     5u /* VT-d fault status bits observed (reason = FSTS) */
 
 struct trap_record {
     uint32_t type;        /* RING_TYPE_* */
@@ -24,15 +30,10 @@ struct trap_record {
 } __attribute__((packed));
 
 #define RINGBUF_CAPACITY 64
-struct trap_ring {
-    volatile uint32_t head; /* producer index (VMX root) */
-    volatile uint32_t tail; /* consumer index (Dom1) */
-    struct trap_record slots[RINGBUF_CAPACITY];
-};
 
-/* Verdict area: lives in the same shared 4 KiB ring page, after struct trap_ring
- * (0xA08 bytes). Dom1 writes one verdict per DEVICE_PROBE record; the hypervisor
- * applies them to the VT-d context table when Dom1 signals completion. */
+/* Verdict area (page offset 0xC00): Dom1 writes one verdict per DEVICE_PROBE
+ * record; the hypervisor applies them to the VT-d context table when Dom1
+ * signals completion. */
 #define VERDICT_AREA_OFFSET 0xC00u
 #define VERDICT_MAX         24u
 
@@ -52,10 +53,36 @@ struct verdict_area {
     struct device_verdict entries[VERDICT_MAX];
 };
 
-_Static_assert(sizeof(struct trap_ring) <= VERDICT_AREA_OFFSET,
-               "trap_ring must fit before the verdict area");
-_Static_assert(VERDICT_AREA_OFFSET + sizeof(struct verdict_area) <= 4096,
-               "verdict area must fit in the shared ring page");
+/* Telemetry area (page offset 0xE00): the hypervisor writes the measured Dom0
+ * trap-burst timing here before launching Dom1; Dom1 reads burst_rate_us and
+ * feeds it to the compiled-in anomaly model (Part 3). */
+#define TELEMETRY_AREA_OFFSET 0xE00u
+struct telemetry_area {
+    volatile uint32_t trap_count;    /* non-probe traps pushed in the Dom0 run */
+    volatile uint32_t burst_rate_us; /* mean inter-trap gap, ACPI PM timer (us) */
+};
+
+#define RINGBUF_HEADER_SIZE 8u
+#define RINGBUF_SLOTS_END (RINGBUF_HEADER_SIZE + RINGBUF_CAPACITY * sizeof(struct trap_record))
+
+struct trap_ring {
+    volatile uint32_t head; /* producer index (VMX root / SVM host / EL2) */
+    volatile uint32_t tail; /* consumer index (Dom1) */
+    struct trap_record slots[RINGBUF_CAPACITY];
+    uint8_t _pad_to_verdict[VERDICT_AREA_OFFSET - RINGBUF_SLOTS_END];
+    struct verdict_area verdicts;
+    uint8_t _pad_to_telemetry[TELEMETRY_AREA_OFFSET - (VERDICT_AREA_OFFSET + sizeof(struct verdict_area))];
+    struct telemetry_area telemetry;
+    uint8_t _pad_to_page[4096u - (TELEMETRY_AREA_OFFSET + sizeof(struct telemetry_area))];
+};
+
+_Static_assert(sizeof(struct trap_ring) == 4096u, "trap_ring must be exactly one 4 KiB page");
+_Static_assert(__builtin_offsetof(struct trap_ring, verdicts) == VERDICT_AREA_OFFSET,
+               "verdict area offset mismatch");
+_Static_assert(__builtin_offsetof(struct trap_ring, telemetry) == TELEMETRY_AREA_OFFSET,
+               "telemetry area offset mismatch");
+_Static_assert(sizeof(struct device_verdict) == 16u, "device_verdict layout");
+_Static_assert(sizeof(struct trap_record) == 40u, "trap_record layout");
 
 static inline int ring_try_push(struct trap_ring *r, const struct trap_record *rec)
 {
