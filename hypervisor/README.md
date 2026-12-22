@@ -10,11 +10,11 @@ trap ring (`common/ringbuf.h`). <5 kLoC of hypervisor code; no USB/NIC/FS stacks
 
 | Milestone | Target | Status |
 |---|---|---|
-| M1: Multiboot2→Long Mode→VMXON→self-protection→EPT hides HV RAM→guest VMCALL + EPT-violation trap | x86_64 | **Code complete; boots to VMXON on dev PC. Blocked there by environment** — Hyper-V (L0) presents `IA32_FEATURE_CONTROL` locked with VMX-outside-SMX=0 (`0x100005`) to every nested level, so VMXON is denied below our code (evidence in `README-x86.md`). QEMU TCG also cannot substitute: it masks the VMX CPUID bit entirely (`TCG doesn't support requested feature: CPUID.ECX.vmx`, measured on QEMU 10.2 + 11.2). Needs a bare-metal KVM host to execute. |
+| M1: VMXON/EPT hides HV RAM/guest VMCALL + EPT-violation trap (Intel VMX) | x86_64 | **Code complete; Intel VMX blocked on dev PC** — Hyper-V (L0) presents `IA32_FEATURE_CONTROL` locked with VMX-outside-SMX=0 (`0x100005`), so VMXON is denied below our code; QEMU TCG masks the VMX CPUID bit. **AMD SVM path verified in QEMU TCG** (`-cpu EPYC,+svm`): VMRUN, VMMCALL trap, NPT read/write violations (transcript in `README-x86.md`) |
 | M2b: VT-d driver (DMAR discovery, root table, GCMD.TE enable, default-deny) | x86_64 | **Verified init on q35** (`-device intel-iommu`): `[PASS] VT-d enabled (GCMD.TE=1, root table programmed, default-deny)` — runs pre-VMXON in the hypervisor itself |
-| SPTM ownership engine (`common/sptm.c`) | both | **Built + wired**: frame states marked by EPT/stage-2 builders on both arches; trap handlers consult it (`sptm_state=HV_PRIVATE` on ARM serial) |
-| M2: 4K EPT locked RX code pages + MSR-bitmap trap on WRMSR IA32_LSTAR + EPT write-violation | x86_64 | Code complete (same verification caveat as M1) |
-| M3: Dom1 watchdog domain, separate EPTP, raw ring buffer | x86_64 + ARM64 | **ARM64: verified in QEMU TCG** (below). x86: code complete, same caveat |
+| SPTM ownership engine (`common/sptm.c`) | both | **Built + wired**: frame states marked by EPT/NPT/stage-2 builders on all arches; trap handlers consult it (`sptm_state=HV_PRIVATE` on ARM, `sptm_state=0x6 (HV_PRIVATE)` on SVM serial) |
+| M2: 4K EPT/NPT locked RX code pages + MSR-bitmap trap on WRMSR IA32_LSTAR + write-violation | x86_64 | **SVM verified in QEMU TCG**: `[PASS] WRMSR to IA32_LSTAR trapped via MSR bitmap (suppressed)`, `[PASS] NPF write violation trapped (R+X code locked)`; Intel VMX code complete (same caveat as M1) |
+| M3: Dom1 watchdog domain, separate EPTP/NPT, raw ring buffer | x86_64 + ARM64 | **ARM64 verified in QEMU TCG** (below). **x86 SVM verified in QEMU TCG**: Dom1 consumes all 4 trap records and signals via VMMCALL, `[PASS] MILESTONE3 COMPLETE (SVM Dom1)`. Intel VMX code complete, same caveat |
 | M4: ARM64 EL2 port (VTTBR stage-2, SCTLR_EL2.WXN, HVC + stage-2 fault traps) | ARM64 | **Verified in QEMU TCG** (`qemu-system-aarch64 -machine virt,virtualization=on -cpu cortex-a76`) |
 
 ### ARM64 verified serial output (QEMU TCG, this repo's dev run)
@@ -45,6 +45,9 @@ x86_64 (needs gcc, GRUB tools, QEMU with KVM; see `README-x86.md`):
 ```sh
 make -C x86_64        # kernel.elf + sentinel.iso (grub-mkrescue)
 make -C x86_64 run    # timeout 8 qemu-system-x86_64 -accel kvm -cpu host -cdrom sentinel.iso ...
+# AMD SVM variant, verified under QEMU TCG (no KVM / no AMD hardware needed):
+make -C x86_64 kernel_svm.elf
+make -C x86_64 run-svm-tcg   # q35 + intel-iommu, -accel tcg -cpu EPYC,+svm
 ```
 ARM64 (needs aarch64-linux-gnu-gcc, QEMU TCG is enough):
 ```sh

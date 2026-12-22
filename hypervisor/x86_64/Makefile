@@ -7,7 +7,8 @@ LD      := ld
 CFLAGS  := -ffreestanding -nostdlib -nostartfiles -m64 -mno-red-zone -mno-sse -mno-mmx -mno-avx \
            -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -O2 -I../common
 LDFLAGS := -T linker.ld -nostdlib -static --no-relax
-OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o vtd.o sptm.o pvh.o
+OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o vtd.o sptm.o pvh.o svm.o svm_launch.o
+OBJS_SVM := boot.o main.o serial.o vmx.o guest_svm.o guest2_svm.o vtd.o sptm.o pvh.o svm.o svm_launch.o
 VPATH   := ../common
 QEMU_BIN ?= qemu-system-x86_64
 QEMU_LDIR ?= $(HOME)/qemu-root/usr/share/qemu
@@ -18,6 +19,12 @@ all: kernel.elf sentinel.iso
 
 kernel.elf: $(OBJS)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+
+# AMD SVM variant (guest payloads use VMMCALL): boots via PVH on q35 under TCG.
+kernel_svm.elf: $(OBJS_SVM)
+	$(LD) $(LDFLAGS) -o $@ $(OBJS_SVM)
+
+
 
 %.o: %.S
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -43,7 +50,14 @@ run: kernel.elf
 	  -device intel-iommu,intremap=on \
 	  -kernel kernel.elf -display none -serial mon:stdio -monitor none -no-reboot || true
 
-clean:
-	rm -rf iso *.o kernel.elf sentinel.iso
+# AMD SVM under QEMU TCG (TCG implements AMD-V; it does not implement Intel VMX).
+run-svm-tcg: kernel_svm.elf
+	LD_LIBRARY_PATH=$(HOME)/qemu-root/usr/lib/x86_64-linux-gnu:$(HOME)/qemu-root/lib/x86_64-linux-gnu \
+	timeout $(TIMEOUT) $(QEMU_BIN) -L $(QEMU_LDIR) -machine q35,kernel-irqchip=split -m 512 -accel tcg -cpu EPYC,+svm \
+	  -device intel-iommu,intremap=on \
+	  -kernel kernel_svm.elf -display none -serial mon:stdio -monitor none -no-reboot || true
 
-.PHONY: all run clean
+clean:
+	rm -rf iso *.o kernel.elf kernel_svm.elf sentinel.iso sentinel-efi.iso
+
+.PHONY: all run run-svm-tcg clean
