@@ -15,7 +15,7 @@ trap ring (`common/ringbuf.h`). <5 kLoC of hypervisor code; no USB/NIC/FS stacks
 | SPTM ownership engine (`common/sptm.c`) | both | **Built + wired**: frame states marked by EPT/NPT/stage-2 builders on all arches; trap handlers consult it (`sptm_state=HV_PRIVATE` on ARM, `sptm_state=0x6 (HV_PRIVATE)` on SVM serial) |
 | M2: 4K EPT/NPT locked RX code pages + MSR-bitmap trap on WRMSR IA32_LSTAR + write-violation | x86_64 | **SVM verified in QEMU TCG**: `[PASS] WRMSR to IA32_LSTAR trapped via MSR bitmap (suppressed)`, `[PASS] NPF write violation trapped (R+X code locked)`; Intel VMX code complete (same caveat as M1) |
 | M3: Dom1 watchdog domain, separate EPTP/NPT, raw ring buffer | x86_64 + ARM64 | **ARM64 verified in QEMU TCG** (below). **x86 SVM verified in QEMU TCG**: Dom1 consumes all 4 trap records and signals via VMMCALL, `[PASS] MILESTONE3 COMPLETE (SVM Dom1)`. Intel VMX code complete, same caveat |
-| Part 2: IOMMU gatekeeper (PCI bus-0 probe → Dom1 device-class policy → VT-d context entries + 64 KiB S2 window, SPTM DMA_ALLOWED) | x86_64 | **SVM + OVMF verified in QEMU TCG** (transcript in `README-x86.md`): 6 bus-0 devices probed, Dom1 allowed 4 (bridges/display/SATA) and quarantined 2 (e1000 NIC, SMBus), context entries verified by readback, `[PASS] IOMMU GATEKEEPER COMPLETE: allowed=0x4 quarantined=0x2`. Intel VMX copy compiled, unverified |
+| Part 2: strict per-device IOMMU gatekeeper (PCI bus-0 probe → own empty staging domain per device → Dom1 device-class policy → explicit per-device page grants, FRCD fault decode + revoke/block, grant TTL expiry, SPTM DMA_ALLOWED) | x86_64 | **SVM + OVMF verified in QEMU TCG** (transcript in `README-x86.md`): 7 bus-0 devices (incl. QEMU `edu`), each with its own empty 4-level S2 table and DID `0x100+slot`; real `edu` DMA fault caught (`sid=0x18 reason=0x6 iova=0xdead000 read`) → grants revoked + PCI-blocked + ring → Dom1 consumes it (`dma_f=1`); `[PASS] IOMMU GATEKEEPER COMPLETE (strict): allowed=0x4 quarantined=0x3 distinct_s2=0x7 shared_s2=0x0`; grant expiry verified (`allowed=0x4 expired=0x4 revoked=0x4 blocked=0x4 sptm_restored=0x4`). AMD-Vi and ARM SMMUv3 not implemented yet. Intel VMX copy compiled, unverified |
 | M4: ARM64 EL2 port (VTTBR stage-2, SCTLR_EL2.WXN, HVC + stage-2 fault traps) | ARM64 | **Verified in QEMU TCG** (`qemu-system-aarch64 -machine virt,virtualization=on -cpu cortex-a76`) |
 
 ### ARM64 verified serial output (QEMU TCG, this repo's dev run)
@@ -69,7 +69,8 @@ and use the system binaries (`QEMU_BIN=`, `GRUB_MKRESCUE=` overrides exist).
 hypervisor/
   common/ringbuf.h     raw trap ring + Dom1 verdict area (VMX-root/EL2 -> Dom1), zero JSON/FS
   x86_64/              boot.S (Multiboot2+Long Mode), main.c (EPT/VMCS/Dom1), svm.c/svm_launch.S
-                       (AMD SVM path), vtd.c (VT-d driver + IOMMU gatekeeper), pci.c (bus-0 probe),
+                       (AMD SVM path), vtd.c (strict per-device VT-d: staging, S2, grants, FRCD faults, expiry),
+                       pci.c (bus-0 probe + PCI config write/block),
                        vmx.S (VMX wrappers + exit stub), guest.S/guest_svm.S, guest2.S/guest2_svm.S
                        (Dom1 watchdog + device verdicts), serial.c
   arm64/               boot.S (EL2 entry + vectors), main.c (EL2/stage-1/stage-2/Dom1),

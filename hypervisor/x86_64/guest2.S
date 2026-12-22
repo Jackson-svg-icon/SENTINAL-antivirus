@@ -2,8 +2,9 @@
  * records to COM1. For DEVICE_PROBE records (type 4) apply the deterministic
  * device policy (allow base class 0x06 bridge / 0x03 display / 0x01 mass
  * storage, quarantine everything else) and write a verdict entry at
- * 0x870C00+8+idx*16. Count only non-device records; after 4 traps:
- *   - accumulate Part 3 telemetry features on the stack
+ * 0x870C00+8+idx*16. The hypervisor launches Dom1 only after Dom0 has ended,
+ * so the ring is finite: drain it until head == tail while accumulating
+ * Part 3 telemetry features on the stack:
  *       [rsp+0]  npf_read_faults      (type 1, aux bit1 clear)
  *       [rsp+4]  npf_write_faults     (type 1, aux bit1 set)
  *       [rsp+8]  lstar_msr_writes     (type 2, gpa == 0xC0000082, aux == 1)
@@ -28,7 +29,6 @@ dom1_entry:
     movq $0, 0(%rsp)                /* npf_read_faults + npf_write_faults */
     movq $0, 8(%rsp)                /* lstar_msr_writes + dma_faults */
     movq $0, 16(%rsp)               /* device_class_mismatch + burst_rate_us */
-    xor %r12, %r12                  /* non-device trap count */
     xor %r10, %r10                  /* verdict index */
 .Ld_loop:
     movabs $0x870000, %rbx
@@ -101,11 +101,15 @@ dom1_entry:
     mov %ecx, 4(%rbx)
     cmp $4, %r13d                   /* RING_TYPE_DEVICE_PROBE? */
     je .Ld_verdict
-    inc %r12
-    cmp $4, %r12
-    jb .Ld_loop
+.Ld_next:
+    mov 0(%rbx), %eax               /* ring head */
+    mov 4(%rbx), %ecx               /* ring tail */
+    cmp %ecx, %eax
+    jne .Ld_loop
+    jmp .Ld_finish
 
-    /* ---- all traps consumed: publish verdicts + run the AI score ---- */
+.Ld_finish:
+    /* ---- ring drained: publish verdicts + run the AI score ---- */
     movabs $0x870000, %rbx
     mov 0xE04(%rbx), %eax           /* telemetry_area.burst_rate_us */
     mov %eax, 20(%rsp)
@@ -211,7 +215,7 @@ dom1_entry:
     lea .Ld_vquar(%rip), %rsi
 .Ld_vout:
     call .Ld_prints
-    jmp .Ld_loop
+    jmp .Ld_next
 
 /* rsi = string; clobbers rax,rdx,rsi; preserves rbx and callee-saved regs */
 .Ld_prints:

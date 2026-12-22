@@ -79,6 +79,7 @@ void hv_probe_pci_devices(void)
                        ((uint32_t)devs[i].subclass << 16) |
                        ((uint32_t)devs[i].prog_if << 8) | devs[i].revision;
         hv_ring_push(RING_TYPE_DEVICE_PROBE, id, bdf, cls, 0);
+        vtd_stage_device(devs[i].bus, devs[i].devfn); /* own empty staging domain */
         serial_print_hex("[HV] PCI device bdf=", bdf);
         serial_print_hex(" id=", id);
         serial_print_hex(" class=", cls);
@@ -86,6 +87,7 @@ void hv_probe_pci_devices(void)
     }
     serial_print_hex("[HV] device probes queued=", (uint64_t)n);
     serial_puts("\n");
+    vtd_selftest_fault(); /* QEMU edu real DMA fault against staging default-deny */
 }
 extern void svm_main(uint64_t cr0_adj, uint64_t cr4_adj);
 extern void vmexit_entry(void);
@@ -123,7 +125,7 @@ static uint64_t phys_of(const void *p){ return (uint64_t)(uintptr_t)p; }
 static uint8_t host_pml4[4096] __attribute__((aligned(4096)));
 static uint8_t host_pdpt[4096] __attribute__((aligned(4096)));
 static uint8_t host_pd[4096] __attribute__((aligned(4096)));
-static uint8_t host_pd3[4096] __attribute__((aligned(4096))); /* 3..4 GiB (VT-d MMIO at 0xFED90000) */
+static uint8_t host_pd_hi[3][4096] __attribute__((aligned(4096))); /* 1..4 GiB (PCI MMIO aperture, VT-d MMIO at 0xFED90000) */
 static uint8_t host_pt[8][4096] __attribute__((aligned(4096)));
 
 /* Guest page tables, GDT and IDT live at fixed GPAs in the guest data window
@@ -188,11 +190,15 @@ static void build_host_tables(void){
         }
     }
     for (int i=8;i<512;i++) pd[i] = NX | ((uint64_t)i<<21) | 0x83ULL; /* 16 MiB..1 GiB large, RW NX */
-    /* 3..4 GiB large pages (VT-d/MMIO hole): PDPT[3] -> host_pd3. */
-    memset(host_pd3,0,sizeof(host_pd3));
-    pdpt[3] = phys_of(host_pd3) | 0x7ULL;
-    uint64_t *pd3=(uint64_t*)host_pd3;
-    for (int i=0;i<512;i++) pd3[i] = NX | (0xC0000000ULL+((uint64_t)i<<21)) | 0x83ULL;
+    /* 1..4 GiB large pages (32-bit PCI MMIO aperture + VT-d/MMIO hole): PDPT[1..3]. */
+    for (int g = 1; g <= 3; g++) {
+        uint8_t *tbl = host_pd_hi[g - 1];
+        memset(tbl, 0, 4096);
+        pdpt[g] = phys_of(tbl) | 0x7ULL;
+        uint64_t *pdg = (uint64_t *)tbl;
+        for (int i = 0; i < 512; i++)
+            pdg[i] = NX | ((uint64_t)g * 0x40000000ULL + ((uint64_t)i << 21)) | 0x83ULL;
+    }
 }
 
 static int host_text_is_readonly(void){
@@ -290,16 +296,14 @@ int vmexit_dispatch(struct guest_regs *r){
                 int applied = vtd_apply_verdicts(&trap_ring);
                 serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
                 serial_puts("\n");
+                vtd_verify_expiry();
             }
             return 1;
         }
         if (vmw(VMCS_GUEST_RIP, rip + ilen, "guest_rip_advance")!=0) return 1;
         return 0; /* resume */
     }
-    if (vtd_present()) {
-        int faults = vtd_poll_faults();
-        if (faults > 0) ring_push(RING_TYPE_DMA_FAULT, 0, 0, 0, rip);
-    }
+    if (vtd_present()) { vtd_poll_faults(); vtd_tick(); } /* FRCD decode+revoke+block; grant TTL expiry */
     if (reason == EXIT_REASON_MSR_WRITE){
         /* Exit qualification = MSR index. Suppress the write (do not relay to hardware). */
         ring_push(2, reason, qual, 0, rip);

@@ -18,7 +18,11 @@
                                       reason = (vendor<<16) | device,
                                       aux = class code dword (rev | prog-if<<8 |
                                             subclass<<16 | base_class<<24) */
-#define RING_TYPE_DMA_FAULT     5u /* VT-d fault status bits observed (reason = FSTS) */
+#define RING_TYPE_DMA_FAULT     5u /* VT-d translation fault: gpa = faulting IOVA,
+                                      reason = FRCD fault reason (0..0xff),
+                                      aux = SID | (is_read << 16) */
+#define RING_TYPE_DMA_GRANT_EXPIRED 6u /* device grant TTL expired: gpa = BDF,
+                                      reason = device slot, aux = elapsed PM ticks */
 
 struct trap_record {
     uint32_t type;        /* RING_TYPE_* */
@@ -37,13 +41,13 @@ struct trap_record {
 #define VERDICT_AREA_OFFSET 0xC00u
 #define VERDICT_MAX         24u
 
-#define VERDICT_QUARANTINE 0u /* device stays default-deny (context entry absent) */
-#define VERDICT_ALLOW      1u /* device gets a context entry + S2 window */
+#define VERDICT_QUARANTINE 0u /* device stays in its empty staging domain and is PCI-blocked */
+#define VERDICT_ALLOW      1u /* device stays in its own domain and receives explicit page grants */
 
 struct device_verdict {
     uint32_t bdf;        /* bus<<8 | devfn */
     uint32_t action;     /* VERDICT_QUARANTINE | VERDICT_ALLOW */
-    uint32_t did;        /* VT-d domain id (0 for quarantine) */
+    uint32_t did;        /* advisory only: hypervisor assigns per-device DIDs (0x100+slot) */
     uint32_t class_code; /* PCI class code dword from the probe record */
 } __attribute__((packed));
 

@@ -16,12 +16,41 @@ static inline uint32_t pci_inl(uint16_t port)
     return v;
 }
 
+static inline uint32_t pci_addr(uint8_t bus, uint8_t devfn, uint8_t offset)
+{
+    return 0x80000000u | ((uint32_t)bus << 16) |
+           ((uint32_t)devfn << 8) | (uint32_t)(offset & 0xFC);
+}
+
 uint32_t pci_cfg_read32(uint8_t bus, uint8_t devfn, uint8_t offset)
 {
-    uint32_t addr = 0x80000000u | ((uint32_t)bus << 16) |
-                    ((uint32_t)devfn << 8) | (uint32_t)(offset & 0xFC);
-    pci_outl(PCI_CONFIG_ADDR, addr);
+    pci_outl(PCI_CONFIG_ADDR, pci_addr(bus, devfn, offset));
     return pci_inl(PCI_CONFIG_DATA);
+}
+
+void pci_cfg_write32(uint8_t bus, uint8_t devfn, uint8_t offset, uint32_t val)
+{
+    pci_outl(PCI_CONFIG_ADDR, pci_addr(bus, devfn, offset));
+    pci_outl(PCI_CONFIG_DATA, val);
+}
+
+uint16_t pci_get_command(uint8_t bus, uint8_t devfn)
+{
+    return (uint16_t)(pci_cfg_read32(bus, devfn, 0x04) & 0xFFFFu);
+}
+
+void pci_set_command(uint8_t bus, uint8_t devfn, uint16_t cmd)
+{
+    uint32_t old = pci_cfg_read32(bus, devfn, 0x04);
+    pci_cfg_write32(bus, devfn, 0x04, (old & 0xFFFF0000u) | (uint32_t)cmd);
+}
+
+uint16_t pci_block_device(uint8_t bus, uint8_t devfn)
+{
+    uint16_t cmd = pci_get_command(bus, devfn);
+    cmd &= (uint16_t)~(PCI_CMD_IO_SPACE | PCI_CMD_MEM_SPACE | PCI_CMD_BUS_MASTER);
+    pci_set_command(bus, devfn, cmd);
+    return pci_get_command(bus, devfn);
 }
 
 int pci_scan_bus0(struct pci_device *out, int max)

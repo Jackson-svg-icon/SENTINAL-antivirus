@@ -82,6 +82,7 @@ run-svm-efi: svm-efi.iso
 	  -drive if=pflash,format=raw,unit=0,file=$(OVMF_CODE),readonly=on \
 	  -drive if=pflash,format=raw,unit=1,file=/tmp/sentinel-ovmf-vars.fd \
 	  -device intel-iommu,intremap=on \
+	  -device edu \
 	  -cdrom svm-efi.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
 
 clean:

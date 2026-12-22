@@ -237,11 +237,7 @@ int svm_dispatch(uint64_t guest_rcx)
     struct vmcb_control *c = &active_vmcb->control;
     uint64_t guest_rax = active_vmcb->save.rax; /* guest RAX saved in VMCB */
     uint64_t code = c->exit_code;
-    if (vtd_present()) {
-        int faults = vtd_poll_faults();
-        if (faults > 0)
-            hv_ring_push(RING_TYPE_DMA_FAULT, 0, 0, 0, active_vmcb->save.rip);
-    }
+    if (vtd_present()) { vtd_poll_faults(); vtd_tick(); } /* FRCD decode+revoke+block; grant TTL expiry */
 
     if (code == SVM_EXITCODE_VMMCALL) {
         hv_ring_push(3, code, 0, guest_rax, active_vmcb->save.rip);
@@ -252,6 +248,7 @@ int svm_dispatch(uint64_t guest_rcx)
                 int applied = vtd_apply_verdicts(&trap_ring);
                 serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
                 serial_puts("\n");
+                vtd_verify_expiry();
                 dom1_done = 1;
             }
             return 1;
