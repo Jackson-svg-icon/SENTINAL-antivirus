@@ -17,6 +17,7 @@ extern struct trap_ring trap_ring;
 extern void build_guest_tables(void);
 extern void svm_launch_loop(void);
 extern uint64_t svm_vmcb_pa;
+extern void hv_probe_pci_devices(void);
 
 static struct vmcb vmcb_main __attribute__((aligned(4096)));
 static struct vmcb vmcb_dom1 __attribute__((aligned(4096)));
@@ -242,7 +243,12 @@ int svm_dispatch(uint64_t guest_rcx)
         serial_puts("[PASS] VMMCALL trap from guest\n");
         if (guest_rax == 0xDEADULL) {
             serial_puts("[GUEST] payload signalled end\n");
-            if (current_domain == 1) dom1_done = 1;
+            if (current_domain == 1) {
+                int applied = vtd_apply_verdicts(&trap_ring);
+                serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
+                serial_puts("\n");
+                dom1_done = 1;
+            }
             return 1;
         }
         svm_advance_rip(1);
@@ -335,6 +341,8 @@ void svm_main(uint64_t cr0_adj, uint64_t cr4_adj)
     ((uint64_t*)dom1_npt_root)[0] = pa(dom1_npt_pdpt) | NPT_TABLE;
 
     serial_puts("[PASS] NPT built (HV RAM unmapped, payload R+X)\n");
+
+    hv_probe_pci_devices();
 
     setup_vmcb(&vmcb_main, (uint64_t)(uintptr_t)&guest_entry, 0xF80000ULL, pa(npt_root),
                GUEST_GDT_GPA, GUEST_IDT_GPA);

@@ -1,7 +1,11 @@
 /* Dom1 watchdog payload (x86, guest Ring 0, own EPTP domain).
  * Polls shared trap ring at GPA 0x870000 (head@+0, tail@+4, slots@+8, 40-byte
  * records: type(u32),reason(u32),gpa(u64),rip(u64),aux(u64),seq(u64)).
- * Prints each record to COM1, advances tail; after >=4 records VMCALLs EL2 host. */
+ * Prints each record to COM1. For DEVICE_PROBE records (type 4) apply the
+ * device policy (allow base class 0x06 bridge / 0x03 display / 0x01 mass
+ * storage, quarantine everything else) and write a verdict entry at
+ * 0x870C00+8+idx*16. Count only non-device records; after 4 traps set
+ * verdict_area.done and VMCALL(0xDEAD) to the host. */
     .section .guest2, "ax"
     .code64
     .global dom1_entry
@@ -11,7 +15,8 @@ dom1_entry:
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %ss
-    xor %r12, %r12                  /* seen count */
+    xor %r12, %r12                  /* non-device trap count */
+    xor %r10, %r10                  /* verdict index */
 .Ld_loop:
     movabs $0x870000, %rbx          /* ring base */
     mov (%rbx), %eax                /* head */
@@ -22,10 +27,11 @@ dom1_entry:
     mov %ecx, %eax
     imul $40, %rax
     lea 8(%rbx,%rax,1), %rsi
-    mov (%rsi), %r13                /* type (u64 read covers type+reason low) */
+    mov (%rsi), %r13                /* type */
     mov 4(%rsi), %r14d              /* reason */
-    mov 8(%rsi), %r15               /* gpa */
-    mov 32(%rsi), %r8               /* seq -> save in r8 (printhex64 preserves?) */
+    mov 8(%rsi), %r15               /* gpa (BDF for device probes) */
+    mov 24(%rsi), %r9               /* aux = PCI class code (device probes) */
+    mov 32(%rsi), %r8               /* seq */
     lea .Ld_msg(%rip), %rsi
     call .Ld_prints
     mov %r13d, %eax
@@ -52,9 +58,13 @@ dom1_entry:
     xor %ecx, %ecx
 .Ld_adv:
     mov %ecx, 4(%rbx)
+    cmp $4, %r13d                   /* RING_TYPE_DEVICE_PROBE? */
+    je .Ld_verdict
     inc %r12
     cmp $4, %r12
     jb .Ld_loop
+    movabs $0x870000, %rbx
+    movl $1, 0xC04(%rbx)            /* verdict_area.done = 1 */
     lea .Ld_done(%rip), %rsi
     call .Ld_prints
     mov $0xDEAD, %eax
@@ -63,6 +73,53 @@ dom1_entry:
     cli
     hlt
     jmp .Ld_hang
+
+/* Device verdict: r15 = bdf, r9 = class code, r10 = verdict index. */
+.Ld_verdict:
+    mov %r9, %rax
+    shr $24, %rax
+    and $0xFF, %eax                 /* base class = class_code[31:24] */
+    xor %r11d, %r11d                /* action = VERDICT_QUARANTINE (0) */
+    cmp $0x06, %eax                 /* bridge */
+    je .Ld_allow
+    cmp $0x03, %eax                 /* display */
+    je .Ld_allow
+    cmp $0x01, %eax                 /* mass storage */
+    je .Ld_allow
+    jmp .Ld_store
+.Ld_allow:
+    mov $1, %r11d                   /* VERDICT_ALLOW */
+.Ld_store:
+    movabs $0x870C00, %rbx          /* verdict area in shared ring page */
+    mov %r10d, %eax
+    shl $4, %rax
+    lea 8(%rbx,%rax,1), %rsi
+    mov %r15d, (%rsi)               /* bdf */
+    mov %r11d, 4(%rsi)              /* action */
+    xor %eax, %eax
+    cmp $1, %r11d
+    jne .Ld_did
+    lea 0x10(%r10), %eax            /* did = 0x10 + idx (allow only) */
+.Ld_did:
+    mov %eax, 8(%rsi)               /* did */
+    mov %r9d, 12(%rsi)              /* class_code */
+    inc %r10d
+    mov %r10d, (%rbx)               /* verdict_area.count */
+    lea .Ld_vmsg(%rip), %rsi
+    call .Ld_prints
+    mov %r15, %rax
+    call .Ld_printhex64
+    lea .Ld_vmsg2(%rip), %rsi
+    call .Ld_prints
+    mov %r9, %rax
+    call .Ld_printhex64
+    lea .Ld_vallow(%rip), %rsi
+    cmp $1, %r11d
+    je .Ld_vout
+    lea .Ld_vquar(%rip), %rsi
+.Ld_vout:
+    call .Ld_prints
+    jmp .Ld_loop
 
 /* rsi = string; clobbers rax,rdx,rsi */
 .Ld_prints:
@@ -124,4 +181,8 @@ dom1_entry:
 .Ld_msg3: .asciz " gpa=0x"
 .Ld_msg4: .asciz " seq=0x"
 .Ld_nl:   .asciz "\n"
+.Ld_vmsg: .asciz "[DOM1] verdict bdf=0x"
+.Ld_vmsg2:.asciz " class=0x"
+.Ld_vallow:.asciz " -> allow\n"
+.Ld_vquar: .asciz " -> quarantine\n"
 .Ld_done: .asciz "[DOM1] watchdog consumed all traps, signalling host\n"

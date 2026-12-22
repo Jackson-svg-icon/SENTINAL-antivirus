@@ -3,6 +3,7 @@
 #include "serial.h"
 #include "vmx.h"
 #include "vtd.h"
+#include "pci.h"
 #include "guestmem.h"
 #include "../common/ringbuf.h"
 #include "../common/sptm.h"
@@ -26,6 +27,30 @@ static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux
 }
 void hv_ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux, uint64_t rip){
     ring_push(type, reason, gpa, aux, rip);
+}
+
+/* IOMMU gatekeeper probe: enumerate PCI bus 0 and queue one DEVICE_PROBE
+ * record per device before Dom0 runs. Dom1 consumes them, applies its
+ * device-class policy and writes verdicts into the shared ring page; the
+ * hypervisor programs VT-d context entries when Dom1 signals completion. */
+void hv_probe_pci_devices(void)
+{
+    struct pci_device devs[VERDICT_MAX];
+    int n = pci_scan_bus0(devs, (int)VERDICT_MAX);
+    for (int i = 0; i < n; i++) {
+        uint32_t bdf = ((uint32_t)devs[i].bus << 8) | devs[i].devfn;
+        uint32_t id = ((uint32_t)devs[i].vendor << 16) | devs[i].device;
+        uint32_t cls = ((uint32_t)devs[i].base_class << 24) |
+                       ((uint32_t)devs[i].subclass << 16) |
+                       ((uint32_t)devs[i].prog_if << 8) | devs[i].revision;
+        hv_ring_push(RING_TYPE_DEVICE_PROBE, id, bdf, cls, 0);
+        serial_print_hex("[HV] PCI device bdf=", bdf);
+        serial_print_hex(" id=", id);
+        serial_print_hex(" class=", cls);
+        serial_puts("\n");
+    }
+    serial_print_hex("[HV] device probes queued=", (uint64_t)n);
+    serial_puts("\n");
 }
 extern void svm_main(uint64_t cr0_adj, uint64_t cr4_adj);
 extern void vmexit_entry(void);
@@ -224,7 +249,15 @@ int vmexit_dispatch(struct guest_regs *r){
     if (reason == EXIT_REASON_VMCALL){
         ring_push(3, reason, 0, r->rax, rip);
         serial_puts("[PASS] VMCALL from guest Ring-0\n");
-        if (r->rax == 0xDEADULL){ serial_puts("[GUEST] payload signalled end\n"); return 1; }
+        if (r->rax == 0xDEADULL){
+            serial_puts("[GUEST] payload signalled end\n");
+            if (current_domain == 1) {
+                int applied = vtd_apply_verdicts(&trap_ring);
+                serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
+                serial_puts("\n");
+            }
+            return 1;
+        }
         if (vmw(VMCS_GUEST_RIP, rip + ilen, "guest_rip_advance")!=0) return 1;
         return 0; /* resume */
     }
@@ -563,6 +596,7 @@ void kmain(void){
     memset(msr_bitmap,0,sizeof(msr_bitmap)); /* M1: pass-through all; M2 traps LSTAR */
     build_guest_tables();
     build_ept_m1();
+    hv_probe_pci_devices();
 
     if (setup_vmcs(cr0f, cr4f, vmcs_region, ept_pml4, (void*)(uintptr_t)GUEST_PML4_GPA, 0xF80000ULL,
                    (uint64_t)(uintptr_t)&guest_entry, GUEST_GDT_GPA, GUEST_IDT_GPA) != 0){

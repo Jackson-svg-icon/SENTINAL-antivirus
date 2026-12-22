@@ -15,6 +15,7 @@ trap ring (`common/ringbuf.h`). <5 kLoC of hypervisor code; no USB/NIC/FS stacks
 | SPTM ownership engine (`common/sptm.c`) | both | **Built + wired**: frame states marked by EPT/NPT/stage-2 builders on all arches; trap handlers consult it (`sptm_state=HV_PRIVATE` on ARM, `sptm_state=0x6 (HV_PRIVATE)` on SVM serial) |
 | M2: 4K EPT/NPT locked RX code pages + MSR-bitmap trap on WRMSR IA32_LSTAR + write-violation | x86_64 | **SVM verified in QEMU TCG**: `[PASS] WRMSR to IA32_LSTAR trapped via MSR bitmap (suppressed)`, `[PASS] NPF write violation trapped (R+X code locked)`; Intel VMX code complete (same caveat as M1) |
 | M3: Dom1 watchdog domain, separate EPTP/NPT, raw ring buffer | x86_64 + ARM64 | **ARM64 verified in QEMU TCG** (below). **x86 SVM verified in QEMU TCG**: Dom1 consumes all 4 trap records and signals via VMMCALL, `[PASS] MILESTONE3 COMPLETE (SVM Dom1)`. Intel VMX code complete, same caveat |
+| Part 2: IOMMU gatekeeper (PCI bus-0 probe → Dom1 device-class policy → VT-d context entries + 64 KiB S2 window, SPTM DMA_ALLOWED) | x86_64 | **SVM + OVMF verified in QEMU TCG** (transcript in `README-x86.md`): 6 bus-0 devices probed, Dom1 allowed 4 (bridges/display/SATA) and quarantined 2 (e1000 NIC, SMBus), context entries verified by readback, `[PASS] IOMMU GATEKEEPER COMPLETE: allowed=0x4 quarantined=0x2`. Intel VMX copy compiled, unverified |
 | M4: ARM64 EL2 port (VTTBR stage-2, SCTLR_EL2.WXN, HVC + stage-2 fault traps) | ARM64 | **Verified in QEMU TCG** (`qemu-system-aarch64 -machine virt,virtualization=on -cpu cortex-a76`) |
 
 ### ARM64 verified serial output (QEMU TCG, this repo's dev run)
@@ -47,7 +48,8 @@ make -C x86_64        # kernel.elf + sentinel.iso (grub-mkrescue)
 make -C x86_64 run    # timeout 8 qemu-system-x86_64 -accel kvm -cpu host -cdrom sentinel.iso ...
 # AMD SVM variant, verified under QEMU TCG (no KVM / no AMD hardware needed):
 make -C x86_64 kernel_svm.elf
-make -C x86_64 run-svm-tcg   # q35 + intel-iommu, -accel tcg -cpu EPYC,+svm
+make -C x86_64 run-svm-tcg   # q35 + intel-iommu, -accel tcg -cpu EPYC,+svm (PVH: no firmware → VT-d off)
+make -C x86_64 run-svm-efi   # OVMF + GRUB-EFI ISO, TCG: VT-d enabled + IOMMU gatekeeper verified
 ```
 ARM64 (needs aarch64-linux-gnu-gcc, QEMU TCG is enough):
 ```sh
@@ -65,9 +67,11 @@ and use the system binaries (`QEMU_BIN=`, `GRUB_MKRESCUE=` overrides exist).
 
 ```
 hypervisor/
-  common/ringbuf.h     raw trap ring (VMX-root/EL2 -> Dom1), zero JSON/FS
-  x86_64/              boot.S (Multiboot2+Long Mode), main.c (EPT/VMCS/Dom1),
-                       vmx.S (VMX wrappers + exit stub), guest.S, guest2.S (Dom1), serial.c
+  common/ringbuf.h     raw trap ring + Dom1 verdict area (VMX-root/EL2 -> Dom1), zero JSON/FS
+  x86_64/              boot.S (Multiboot2+Long Mode), main.c (EPT/VMCS/Dom1), svm.c/svm_launch.S
+                       (AMD SVM path), vtd.c (VT-d driver + IOMMU gatekeeper), pci.c (bus-0 probe),
+                       vmx.S (VMX wrappers + exit stub), guest.S/guest_svm.S, guest2.S/guest2_svm.S
+                       (Dom1 watchdog + device verdicts), serial.c
   arm64/               boot.S (EL2 entry + vectors), main.c (EL2/stage-1/stage-2/Dom1),
                        guest.S (EL1 payload), dom1.S (watchdog), uart.c (PL011)
   tools/               dev harness/shim (not shipped in images)
