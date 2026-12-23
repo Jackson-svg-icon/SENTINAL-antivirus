@@ -2,10 +2,11 @@
  *
  * 1. Reads test_vectors.txt (exported by train_fast.py) and checks that the C
  *    implementation returns exactly the same Q12 logit, 0..1000 score and
- *    anomaly decision as the Python integer reference (100% bit-exact).
+ *    anomaly decision as the Python integer reference (100% bit-exact) for
+ *    the 10-feature / 2,723-parameter model.
  * 2. Checks watchdog_ai_bucket_burst_us() and watchdog_ai_finalize_features()
- *    against the rules used by build_dataset.py (including the live QEMU
- *    full-trace raw vector 0x244 -> 512, entity 1000).
+ *    against the rules used by build_dataset.py (full-trace raw vector
+ *    [2,3,1,4,4,0x5a50,5] -> burst 16384, entity 1000, mitre 0xff, severity 840).
  * 3. Benchmarks single-inference latency (logit + score) and requires
  *    < 5 us/call.
  *
@@ -26,8 +27,9 @@ static int check_bucket(void)
     static const struct { uint32_t in, out; } cases[] = {
         {0u, 0u}, {1u, 1u}, {2u, 2u}, {3u, 2u}, {4u, 4u}, {7u, 4u}, {8u, 8u},
         {255u, 128u}, {256u, 256u}, {512u, 512u}, {580u, 512u}, {1000u, 512u},
-        {1024u, 1024u}, {4096u, 4096u}, {524288u, 524288u},
-        {1048576u, 1048576u}, {1048577u, 1048576u}, {0xFFFFFFFFu, 1048576u},
+        {1024u, 1024u}, {4096u, 4096u}, {0x5a50u, 0x4000u},
+        {524288u, 524288u}, {1048576u, 1048576u}, {1048577u, 1048576u},
+        {0xFFFFFFFFu, 1048576u},
     };
     int bad = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -46,50 +48,69 @@ static int check_bucket(void)
 static int check_finalize(void)
 {
     int bad = 0;
-    /* Live QEMU full-trace raw vector: npf_read=1 npf_write=1 lstar=1 dma=1
-       class_mm=3 raw burst=0x244 tamper=4 entity unset. */
-    struct watchdog_features f = {1u, 1u, 1u, 1u, 3u, 0x244u, 4u, 0u};
+    /* Live full-USB raw vector: npf_read=2 npf_write=3 lstar=1 dma=4
+       class_mm=4 raw burst=0x5a50 tamper=5; derived fields unset. */
+    struct watchdog_features f = {2u, 3u, 1u, 4u, 4u, 0x5a50u, 5u, 0u, 0u, 0u};
     watchdog_ai_finalize_features(&f);
-    if (f.npf_read_faults != 1u || f.npf_write_faults != 1u || f.lstar_msr_writes != 1u ||
-        f.dma_faults != 1u || f.device_class_mismatch != 3u ||
-        f.alert_burst_rate_us != 512u || f.tamper_flag_count != 4u ||
-        f.entity_anomaly_score != 1000u) {
-        printf("FAIL finalize live raw vector -> [%u,%u,%u,%u,%u,%u,%u,%u]\n",
+    if (f.npf_read_faults != 2u || f.npf_write_faults != 3u || f.lstar_msr_writes != 1u ||
+        f.dma_faults != 4u || f.device_class_mismatch != 4u ||
+        f.alert_burst_rate_us != 0x4000u || f.tamper_flag_count != 5u ||
+        f.entity_anomaly_score != 1000u || f.mitre_tactic_flags != 0xFFu ||
+        f.severity_grade_score != 840u) {
+        printf("FAIL finalize live raw vector -> [%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]\n",
                f.npf_read_faults, f.npf_write_faults, f.lstar_msr_writes, f.dma_faults,
                f.device_class_mismatch, f.alert_burst_rate_us, f.tamper_flag_count,
-               f.entity_anomaly_score);
+               f.entity_anomaly_score, f.mitre_tactic_flags, f.severity_grade_score);
         bad++;
     }
     /* Idempotent second call. */
     watchdog_ai_finalize_features(&f);
-    if (f.alert_burst_rate_us != 512u || f.entity_anomaly_score != 1000u) {
-        printf("FAIL finalize not idempotent -> burst=%u entity=%u\n",
-               f.alert_burst_rate_us, f.entity_anomaly_score);
+    if (f.alert_burst_rate_us != 0x4000u || f.entity_anomaly_score != 1000u ||
+        f.mitre_tactic_flags != 0xFFu || f.severity_grade_score != 840u) {
+        printf("FAIL finalize not idempotent -> burst=%u entity=%u mitre=%u severity=%u\n",
+               f.alert_burst_rate_us, f.entity_anomaly_score,
+               f.mitre_tactic_flags, f.severity_grade_score);
+        bad++;
+    }
+    /* PVH raw vector: npf_read=2 npf_write=3 lstar=1 dma=0 class_mm=2
+       burst=0 tamper=5 -> entity 1000, mitre 0xD7, severity 480. */
+    struct watchdog_features p = {2u, 3u, 1u, 0u, 2u, 0u, 5u, 0u, 0u, 0u};
+    watchdog_ai_finalize_features(&p);
+    if (p.alert_burst_rate_us != 0u || p.entity_anomaly_score != 1000u ||
+        p.mitre_tactic_flags != 0xD7u || p.severity_grade_score != 480u) {
+        printf("FAIL finalize PVH raw vector -> burst=%u entity=%u mitre=%u severity=%u\n",
+               p.alert_burst_rate_us, p.entity_anomaly_score,
+               p.mitre_tactic_flags, p.severity_grade_score);
         bad++;
     }
     /* All-zero counters stay zero. */
-    struct watchdog_features z = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    struct watchdog_features z = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
     watchdog_ai_finalize_features(&z);
-    if (z.alert_burst_rate_us != 0u || z.entity_anomaly_score != 0u) {
-        printf("FAIL finalize zero vector -> burst=%u entity=%u\n",
-               z.alert_burst_rate_us, z.entity_anomaly_score);
+    if (z.alert_burst_rate_us != 0u || z.entity_anomaly_score != 0u ||
+        z.mitre_tactic_flags != 0u || z.severity_grade_score != 0u) {
+        printf("FAIL finalize zero vector -> burst=%u entity=%u mitre=%u severity=%u\n",
+               z.alert_burst_rate_us, z.entity_anomaly_score,
+               z.mitre_tactic_flags, z.severity_grade_score);
         bad++;
     }
-    /* Entity score clamps at 1000. */
-    struct watchdog_features c = {10u, 10u, 10u, 10u, 10u, 0u, 10u, 0u};
+    /* Derived fields clamp at 1000 (entity and severity). */
+    struct watchdog_features c = {10u, 10u, 10u, 10u, 10u, 0u, 10u, 0u, 0u, 0u};
     watchdog_ai_finalize_features(&c);
-    if (c.entity_anomaly_score != 1000u) {
-        printf("FAIL finalize clamp -> entity=%u\n", c.entity_anomaly_score);
+    if (c.entity_anomaly_score != 1000u || c.severity_grade_score != 1000u ||
+        c.mitre_tactic_flags != 0xDFu) {
+        printf("FAIL finalize clamp -> entity=%u severity=%u mitre=%u\n",
+               c.entity_anomaly_score, c.severity_grade_score, c.mitre_tactic_flags);
         bad++;
     }
     if (bad) return 1;
-    printf("PASS: finalize_features live raw vector -> [1,1,1,1,3,512,4,1000], idempotent, clamped\n");
+    printf("PASS: finalize_features USB raw -> [2,3,1,4,4,0x4000,5,1000,0xff,840], "
+           "PVH -> mitre=0xd7 severity=480, idempotent, clamped\n");
     return 0;
 }
 
 static int check_latency(void)
 {
-    struct watchdog_features live = {1u, 1u, 1u, 1u, 3u, 512u, 4u, 1000u};
+    struct watchdog_features live = {2u, 3u, 1u, 4u, 4u, 0x4000u, 5u, 1000u, 0xFFu, 840u};
     const int iters = 1000000;
     volatile int64_t sink = 0;
     struct timespec t0, t1;
@@ -127,10 +148,10 @@ int main(int argc, char **argv)
     int n = 0, bad = 0;
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
-        long long v[11];
-        if (sscanf(line, "%lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
+        long long v[13];
+        if (sscanf(line, "%lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
                    &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7],
-                   &v[8], &v[9], &v[10]) != 11) {
+                   &v[8], &v[9], &v[10], &v[11], &v[12]) != 13) {
             printf("FAIL parse line: %s", line);
             bad++;
             continue;
@@ -144,14 +165,16 @@ int main(int argc, char **argv)
         ft.alert_burst_rate_us = (uint32_t)v[5];
         ft.tamper_flag_count = (uint32_t)v[6];
         ft.entity_anomaly_score = (uint32_t)v[7];
+        ft.mitre_tactic_flags = (uint32_t)v[8];
+        ft.severity_grade_score = (uint32_t)v[9];
         int32_t logit = watchdog_ai_logit_q12(&ft);
         uint32_t score = watchdog_ai_score(&ft);
         int anom = watchdog_ai_is_anomalous(logit);
-        if ((long long)logit != v[8] || (long long)score != v[9] || (long long)anom != v[10]) {
-            printf("MISMATCH f=[%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld] "
+        if ((long long)logit != v[10] || (long long)score != v[11] || (long long)anom != v[12]) {
+            printf("MISMATCH f=[%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld] "
                    "c=(logit=%d score=%u anom=%d) exp=(logit=%lld score=%lld anom=%lld)\n",
-                   v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7],
-                   logit, score, anom, v[8], v[9], v[10]);
+                   v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
+                   logit, score, anom, v[10], v[11], v[12]);
             bad++;
         }
         n++;

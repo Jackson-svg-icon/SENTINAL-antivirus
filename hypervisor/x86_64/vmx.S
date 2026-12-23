@@ -50,10 +50,22 @@ vmxon_asm:
     .data
     .globl vmx_entry_failed
 vmx_entry_failed: .byte 0
+    .globl ctrr_pf_armed, ctrr_pf_hit
+ctrr_pf_armed: .byte 0
+ctrr_pf_hit: .byte 0
     .align 8
 saved_host_rsp: .quad 0
 
     .text
+    /* CTRR active-.text write probe: store to a read-only host page must raise
+     * #PF. host_exc_14 redirects the saved RIP to ctrr_probe_recover. The
+     * caller passes the existing byte so a missed fault cannot corrupt code. */
+    .globl ctrr_probe_store
+ctrr_probe_store:
+    movb %sil, (%rdi)
+ctrr_probe_recover:
+    ret
+
     /* ---- Host IDT diag stubs (uniform frame: [rsp]=vec,[rsp+8]=err,[rsp+16]=rip) ---- */
     .globl host_exc_6, host_exc_13, host_exc_14, host_exc_default
 host_exc_6:
@@ -65,6 +77,15 @@ host_exc_13:
     jmp host_exc_common
 host_exc_14:
     push $14
+    cmpb $0, ctrr_pf_armed(%rip)
+    je host_exc_14_halt
+    movb $1, ctrr_pf_hit(%rip)
+    movb $0, ctrr_pf_armed(%rip)
+    leaq ctrr_probe_recover(%rip), %rax
+    mov %rax, 16(%rsp)          /* skip the faulting store */
+    add $16, %rsp               /* drop vector + error code */
+    iretq
+host_exc_14_halt:
     jmp host_exc_common
 host_exc_default:
     push $0

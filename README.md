@@ -1,10 +1,17 @@
 # SENTINAL — EL2/Aura integrity monitor + guest antivirus (MVP)
 
 > **PIVOT (see `hypervisor/README.md`):** the real target is now `hypervisor/` — a
-> freestanding C/asm Type-1 hypervisor (Intel VMX code-complete; AMD SVM + OVMF +
-> strict per-device VT-d gatekeeper + Dom1 spliced integer watchdog AI **verified in
-> QEMU TCG**; ARM64 EL2 M3/M4 verified in QEMU TCG). Everything below describes the
-> archived user-mode C# prototype in `archive/host-sim/`, kept for reference only.
+> freestanding C/asm Type-1 hypervisor. **Verified in QEMU TCG:** AMD SVM + OVMF +
+> SPTM v2 + CTRR update engine (x86_64 + ARM64) + guest AV `.text` tamper trap +
+> strict per-device VT-d/AMD-Vi IOMMU gatekeeper + Dom1 watchdog with a 2,723-param
+> 10-feature integer AI (100k-row GUIDE + BIG 2015 + trap-window dataset; real GUIDE
+> held-out accuracy 83.78% @ 0.265% FPR — the ≥95% target is honestly **UNMET**,
+> advisory-only, `promoted: false`); bootable UEFI USB image (`dist/sentinel-amd-usb.img`,
+> 62 PASS / 0 FAIL; PVH 41 PASS / 0 FAIL; ARM64 EL2 18 PASS / 0 FAIL). Intel VMX is
+> code-complete but blocked at VMXON by Hyper-V's nested feature-control lock on the
+> dev PC. All results are QEMU-only; real-silicon SVM/AMD-Vi/VT-d is unverified here.
+> Everything below describes the archived user-mode C# prototype in
+> `archive/host-sim/`, kept for reference only.
 
 Independent, **clean-room** Windows-side integrity monitor for Windows running on
 Apple Silicon (the "Aura" stack: an ARM64 Windows guest under a host hypervisor),

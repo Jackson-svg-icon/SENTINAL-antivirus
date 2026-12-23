@@ -24,6 +24,10 @@ guest_entry:
        Same value as the existing low byte so a missed trap cannot corrupt. */
     movabs $0x832000, %rax
     movb $0x63, (%rax)
+    /* Part 2: write to protected guest AV .text region (DOM0_KERNEL_RX at
+       0x8B0000, SPTM GUEST_CODE / EPT R+X) -> real EPT write violation. */
+    movabs $0x8B0000, %rax
+    movb $0xCC, (%rax)
     /* SPTM v2: read Dom1 AI-private ring GPA 0x870000 (unmapped in Dom0 EPT). */
     movabs $0x870000, %rax
     mov (%rax), %rax

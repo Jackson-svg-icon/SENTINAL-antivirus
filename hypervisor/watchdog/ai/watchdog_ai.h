@@ -3,22 +3,23 @@
 
 /* SENTINEL Dom1 watchdog anomaly model — freestanding integer-only API.
  *
- * Spliced two-branch MLP (1,465 parameters) trained on a balanced blend of a
- * real Microsoft GUIDE security-incident slice (50,000 rows) and QEMU TCG
- * Ring -1 hardware trap windows (25,000 rows):
+ * Spliced two-branch MLP (2,723 parameters) trained on a balanced 100,000-row
+ * blend of a real Microsoft GUIDE adapter slice (64,132 rows), a pinned
+ * Microsoft BIG 2015 PE telemetry shard (10,868 rows) and QEMU TCG Ring -1
+ * hardware trap windows (25,000 bootstrapped rows):
  *
  *   Branch A — Hardware Trap Expert:
  *       [npf_read_faults, npf_write_faults, lstar_msr_writes, dma_faults]
- *       4 -> 20 (Q20, folded normalization) -> ReLU -> 14 (Q12) -> ReLU
- *       (100 + 294 = 394 parameters)
+ *       4 -> 28 (Q20, folded normalization) -> ReLU -> 18 (Q12) -> ReLU
+ *       (112 + 504 + 28 + 18 = 662 parameters)
  *   Branch B — OS & Microsoft Telemetry Expert:
  *       [device_class_mismatch, alert_burst_rate_us, tamper_flag_count,
- *        entity_anomaly_score]
- *       4 -> 24 (Q20, folded normalization) -> ReLU -> 14 (Q12) -> ReLU
- *       (120 + 350 = 470 parameters)
+ *        entity_anomaly_score, mitre_tactic_flags, severity_grade_score]
+ *       6 -> 40 (Q20, folded normalization) -> ReLU -> 20 (Q12) -> ReLU
+ *       (240 + 800 + 40 + 20 = 1,100 parameters)
  *   Fusion head:
- *       concat(A, B) = 28 -> 20 (Q12) -> ReLU -> 1 logit (Q12)
- *       (580 + 21 = 601 parameters)
+ *       concat(A, B) = 38 -> 24 (Q12) -> ReLU -> 1 logit (Q12)
+ *       (912 + 24 + 24 + 1 = 961 parameters)
  *
  * Weights are exported to watchdog_weights.h (Q20 first layers, Q12 deeper
  * layers, int64_t accumulators, 257-entry Q12 sigmoid LUT, zero libc, no FPU).
@@ -26,31 +27,35 @@
  * and runs inside Dom1's own NPT domain with no access to hypervisor memory.
  *
  * Advisory only: Dom1's deterministic device-class policy and the
- * hypervisor's SPTM/VT-d enforcement remain authoritative. The score is
- * reported to serial; it never changes a device verdict. */
+ * hypervisor's SPTM/IOMMU enforcement remain authoritative. The score is
+ * reported to serial; it never changes a device verdict. NOT PROMOTED to
+ * production policy; the >=95% real held-out accuracy target is unmet on the
+ * real GUIDE split and is reported honestly in training-report.json. */
 
-#define WATCHDOG_FEATURE_COUNT 8
+#define WATCHDOG_FEATURE_COUNT 10
 #define WATCHDOG_AI_BRANCH_A_IN 4
-#define WATCHDOG_AI_BRANCH_A_HIDDEN 20
-#define WATCHDOG_AI_BRANCH_A_OUT 14
-#define WATCHDOG_AI_BRANCH_B_IN 4
-#define WATCHDOG_AI_BRANCH_B_HIDDEN 24
-#define WATCHDOG_AI_BRANCH_B_OUT 14
+#define WATCHDOG_AI_BRANCH_A_HIDDEN 28
+#define WATCHDOG_AI_BRANCH_A_OUT 18
+#define WATCHDOG_AI_BRANCH_B_IN 6
+#define WATCHDOG_AI_BRANCH_B_HIDDEN 40
+#define WATCHDOG_AI_BRANCH_B_OUT 20
 #define WATCHDOG_AI_FUSION_IN (WATCHDOG_AI_BRANCH_A_OUT + WATCHDOG_AI_BRANCH_B_OUT)
-#define WATCHDOG_AI_FUSION_HIDDEN 20
-#define WATCHDOG_AI_PARAMS 1465
+#define WATCHDOG_AI_FUSION_HIDDEN 24
+#define WATCHDOG_AI_PARAMS 2723
 
 struct watchdog_features {
     /* Branch A — hardware trap expert */
     uint32_t npf_read_faults;       /* NPF/EPT read violations (guest -> hidden HV RAM) */
     uint32_t npf_write_faults;      /* NPF/EPT write violations (guest -> R+X code) */
     uint32_t lstar_msr_writes;      /* trapped WRMSR to IA32_LSTAR */
-    uint32_t dma_faults;            /* VT-d DMA faults observed */
+    uint32_t dma_faults;            /* VT-d/AMD-Vi DMA faults observed */
     /* Branch B — OS & Microsoft telemetry expert */
     uint32_t device_class_mismatch; /* probed PCI devices quarantined by policy */
     uint32_t alert_burst_rate_us;   /* log2-bucketed mean inter-trap gap (us) */
-    uint32_t tamper_flag_count;     /* CR0/CR4 + EFER/LSTAR MSR tamper traps */
+    uint32_t tamper_flag_count;     /* CR0/CR4 + EFER/LSTAR + AV .text write traps */
     uint32_t entity_anomaly_score;  /* deterministic 0..1000 telemetry anomaly score */
+    uint32_t mitre_tactic_flags;    /* derived 8-bit tactic proxy flags */
+    uint32_t severity_grade_score;  /* derived 0..1000 severity/grade proxy */
 };
 
 /* Log-bucket a high-variance burst counter: 0 stays 0, otherwise clamp to
@@ -59,8 +64,9 @@ struct watchdog_features {
 uint32_t watchdog_ai_bucket_burst_us(uint32_t us);
 
 /* Finalize raw Dom1 counters before inference: log-bucket alert_burst_rate_us
- * and derive entity_anomaly_score deterministically from the trap/telemetry
- * counters (clamped to 0..1000). Idempotent. */
+ * and derive entity_anomaly_score (0..1000), mitre_tactic_flags (bits 0..7)
+ * and severity_grade_score (0..1000) deterministically from the trap and
+ * telemetry counters. Bit-for-bit identical to build_dataset.py. Idempotent. */
 void watchdog_ai_finalize_features(struct watchdog_features *f);
 
 /* Raw model logit in Q12 (4096 = logit 1.0). */

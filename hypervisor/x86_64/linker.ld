@@ -18,7 +18,9 @@ SECTIONS
         KEEP(*(.note.pvh))
     } :note
 
+    . = ALIGN(0x1000);
     .text.boot : {
+        __ctrr_core_start = .;
         __hv_text_start = .;
         *(.text.boot)
     } :text
@@ -26,6 +28,7 @@ SECTIONS
         *(.text)
         *(.text.*)
     } :text
+    __ctrr_core_end = .;
     .rodata : {
         *(.rodata)
         *(.rodata.*)
@@ -60,11 +63,19 @@ SECTIONS
        (.guest2.text / .guest2.ro: quantized weights + sigmoid LUT). */
     . = 0x880000;
     __dom1_start = .;
+    __ctrr_dom1_start = .;
     .guest2_payload : {
         *(.guest2)
+    } :data
+    . = ALIGN(0x1000);
+    .guest2_text : {
         *(.guest2.text)
+    } :data
+    __ctrr_dom1_end = .;
+    .guest2_ro : {
         *(.guest2.ro)
     } :data
     __dom1_end = .;
+    ASSERT(__ctrr_dom1_end <= 0x890000, "Dom1 CTRR .text exceeds the 64 KiB RX window")
     ASSERT(__dom1_end <= 0x890000, "Dom1 payload exceeds the 64 KiB RX window mapped in Dom1 NPT")
 }

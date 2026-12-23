@@ -41,6 +41,10 @@ guest_entry:
        hardware traps the store before it lands. */
     movabs $0x832000, %rax
     movb $0x63, (%rax)
+    /* Part 2: write to protected guest AV .text region (DOM0_KERNEL_RX at
+       0x8B0000, SPTM GUEST_CODE / NPT R+X) -> real NPF write violation. */
+    movabs $0x8B0000, %rax
+    movb $0xCC, (%rax)
     /* SPTM v2: read Dom1 AI-private ring GPA (unmapped in Dom0 NPT -> NPF read). */
     movabs $0x870000, %rax
     mov (%rax), %rax

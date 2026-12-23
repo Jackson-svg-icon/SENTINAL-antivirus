@@ -19,6 +19,14 @@
 #define GUEST_GDT_GPA       0x83B000ULL  /* Dom0 GDT: null, code64 (0x08), data (0x10) */
 #define GUEST_IDT_GPA       0x83C000ULL  /* Dom0 IDT (4 KiB) */
 
+/* Protected guest AV .text region (Part 2): registered as DOM0_KERNEL_RX /
+ * SPTM_GUEST_CODE, executable leaf in the guest page tables, locked R+X in
+ * NPT/EPT. A guest write must trap as a hardware NPF/EPT violation and be
+ * counted in Dom1 tamper_flag_count. 64 KiB at 0x8B0000..0x8C0000. */
+#define DOM0_KERNEL_RX_GPA      0x8B0000ULL
+#define DOM0_KERNEL_RX          DOM0_KERNEL_RX_GPA
+#define DOM0_KERNEL_RX_END_GPA  0x8C0000ULL
+
 /* Dom1 watchdog private GPA ranges (unmapped in Dom0 NPT/EPT). */
 #define DOM1_RING_GPA       0x870000ULL  /* -> PA(&trap_ring), RW NX in Dom1 NPT/EPT */
 #define DOM1_CODE_GPA       0x880000ULL  /* .guest2 payload, R+X */

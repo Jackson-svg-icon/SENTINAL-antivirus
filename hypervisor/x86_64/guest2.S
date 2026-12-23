@@ -4,7 +4,7 @@
  * storage, quarantine everything else) and write a verdict entry at
  * 0x870C00+8+idx*16. The hypervisor launches Dom1 only after Dom0 has ended,
  * so the ring is finite: drain it until head == tail while accumulating the
- * 8 telemetry features on the stack (struct watchdog_features, 8 x uint32):
+ * 10 telemetry features on the stack (struct watchdog_features, 10 x uint32):
  *       [rsp+0]  npf_read_faults       (type 1, aux bit1 clear)
  *       [rsp+4]  npf_write_faults      (type 1, aux bit1 set)
  *       [rsp+8]  lstar_msr_writes      (type 2, gpa == 0xC0000082, aux == 1)
@@ -13,8 +13,11 @@
  *       [rsp+20] alert_burst_rate_us   (raw telemetry_area.burst_rate_us at
  *                                       0x870E04, log-bucketed in C)
  *       [rsp+24] tamper_flag_count     (type 2 EFER/LSTAR writes + type 7
- *                                       CR0/CR4 tamper traps)
+ *                                       CR0/CR4 tamper traps + type 1 write to
+ *                                       protected guest AV .text 0x8B0000)
  *       [rsp+28] entity_anomaly_score  (derived in C from the counters above)
+ *       [rsp+32] mitre_tactic_flags    (derived in C from the counters above)
+ *       [rsp+36] severity_grade_score  (derived in C from the counters above)
  *   - call watchdog_ai_finalize_features, then the compiled-in spliced
  *     two-branch integer model (watchdog_ai_logit_q12 / watchdog_ai_score /
  *     watchdog_ai_is_anomalous, linked into .guest2.text) and print results
@@ -30,11 +33,12 @@ dom1_entry:
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %ss
-    sub $64, %rsp                   /* 8 x uint32 feature frame for the C model */
+    sub $64, %rsp                   /* 10 x uint32 feature frame for the C model */
     movq $0, 0(%rsp)                /* npf_read_faults + npf_write_faults */
     movq $0, 8(%rsp)                /* lstar_msr_writes + dma_faults */
     movq $0, 16(%rsp)               /* device_class_mismatch + burst_rate_us */
     movq $0, 24(%rsp)               /* tamper_flag_count + entity_anomaly_score */
+    movq $0, 32(%rsp)               /* mitre_tactic_flags + severity_grade_score */
     xor %r10, %r10                  /* verdict index */
 .Ld_loop:
     movabs $0x870000, %rbx
@@ -86,6 +90,13 @@ dom1_entry:
     jmp .Ld_feat_done
 .Ld_feat_npf_w:
     incl 4(%rsp)
+    movabs $0x8B0000, %rax          /* protected guest AV .text DOM0_KERNEL_RX */
+    cmp %rax, %r15
+    jb .Ld_feat_done
+    movabs $0x8C0000, %rax
+    cmp %rax, %r15
+    jae .Ld_feat_done
+    incl 24(%rsp)                   /* tamper_flag_count++ on AV .text write */
     jmp .Ld_feat_done
 .Ld_feat_msr:
     cmp $1, %r9d                    /* is_write */
@@ -169,6 +180,14 @@ dom1_entry:
     lea .Ld_ai_f8(%rip), %rsi
     call .Ld_prints
     mov 28(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f9(%rip), %rsi
+    call .Ld_prints
+    mov 32(%rsp), %eax
+    call .Ld_printhex64
+    lea .Ld_ai_f10(%rip), %rsi
+    call .Ld_prints
+    mov 36(%rsp), %eax
     call .Ld_printhex64
     lea .Ld_nl(%rip), %rsi
     call .Ld_prints
@@ -372,6 +391,8 @@ dom1_entry:
 .Ld_ai_f6:   .asciz " burst_us=0x"
 .Ld_ai_f7:   .asciz " tamper=0x"
 .Ld_ai_f8:   .asciz " entity=0x"
+.Ld_ai_f9:   .asciz " mitre=0x"
+.Ld_ai_f10:  .asciz " severity=0x"
 .Ld_ai_score:.asciz "[DOM1] AI anomaly score="
 .Ld_ai_logit:.asciz "/1000 logit_q12=0x"
 .Ld_ai_thr:  .asciz " threshold_q12=0x"

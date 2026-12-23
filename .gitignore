@@ -28,6 +28,7 @@ hypervisor/**/*.iso
 hypervisor/**/*.flat
 hypervisor/**/*.o
 hypervisor/**/iso/
+hypervisor/x86_64/build-usb/
 *.tmp
 
 __pycache__/

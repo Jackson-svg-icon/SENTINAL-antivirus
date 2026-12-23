@@ -127,7 +127,13 @@ vectors:
     mrs x1, FAR_EL2
     mrs x2, ELR_EL2
     bl el2_sync_current
-    /* el2_sync_current never returns (prints + hangs) */
+    ldp x0, x1, [sp, #0]
+    ldp x2, x3, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    ldp x29, x30, [sp, #64]
+    add sp, sp, #128
+    eret
 .Lirq_current:
     wfi
     b .Lirq_current

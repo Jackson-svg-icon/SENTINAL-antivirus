@@ -17,6 +17,11 @@ mb2_header_end:
     .align 4
     .global entry32
 entry32:
+    /* Multiboot2 hands the boot-information pointer in EBX (magic in EAX).
+       Preserve both before any register is reused; kmain parses the
+       framebuffer tag for the GOP console. */
+    movl %eax, mb2_magic
+    movl %ebx, mb2_info_ptr
     cli
     cld
     movl $boot_stack_top, %esp
@@ -27,30 +32,40 @@ entry32:
     orb $2, %al
     outb %al, $0x92
 
-    /* Zero boot page tables (4 KiB each): pml4, pdpt, pd. */
+    /* Zero boot page tables: pml4, pdpt, 4x pd (covers 0..4 GiB identity so
+       the GOP framebuffer MMIO BAR is reachable during early fb_init). */
     movl $boot_pml4, %edi
     movl $0, %eax
-    movl $(4096*3/4), %ecx
+    movl $(4096*6/4), %ecx
     rep stosl
 
-    /* PML4[0] -> PDPT; PDPT[0] -> PD covering 0..1 GiB with 2 MiB pages. */
+    /* PML4[0] -> PDPT; PDPT[0..3] -> PD0..PD3 covering 0..4 GiB with 2 MiB pages. */
     movl $boot_pdpt, %eax
     orl $0x3, %eax
     movl %eax, boot_pml4
-    movl $boot_pd, %eax
+    movl $boot_pd, %esi
+    xorl %ecx, %ecx
+1:
+    movl %esi, %eax
     orl $0x3, %eax
-    movl %eax, boot_pdpt
+    movl %eax, boot_pdpt(,%ecx,8)
+    movl $0, boot_pdpt+4(,%ecx,8)
+    addl $4096, %esi
+    incl %ecx
+    cmpl $4, %ecx
+    jb 1b
+
     xorl %eax, %eax          /* phys 0 */
     movl $boot_pd, %edi
-    movl $512, %ecx
-1:  movl %eax, %edx
+    movl $2048, %ecx
+2:  movl %eax, %edx
     orl $0x83, %edx          /* present | rw | ps (low dword) */
     movl %edx, (%edi)
     movl $0, 4(%edi)         /* high dword */
     addl $0x200000, %eax
     addl $8, %edi
     decl %ecx
-    jnz 1b
+    jnz 2b
 
     lgdt boot_gdt_ptr
 
@@ -92,7 +107,10 @@ hang:
     hlt
     jmp hang
 
-    /* GDT: null, 64-bit code, data, 32-bit code. */
+    /* GDT lives in .rodata (NOT in the CTRR-hashed .text range): the CPU sets
+       the Accessed bit in the loaded data-segment descriptor, which would
+       otherwise mutate the hashed core image at runtime. */
+    .section .rodata
     .align 8
 boot_gdt:
     .quad 0
@@ -104,13 +122,18 @@ boot_gdt_ptr:
     .long boot_gdt
 
     .section .bss
+    .align 4
+    .global mb2_magic
+mb2_magic: .skip 4
+    .global mb2_info_ptr
+mb2_info_ptr: .skip 4
     .align 4096
     .global boot_pml4
 boot_pml4: .skip 4096
     .global boot_pdpt
 boot_pdpt: .skip 4096
     .global boot_pd
-boot_pd:   .skip 4096
+boot_pd:   .skip 4096*4
     .align 16
 boot_stack: .skip 65536
 boot_stack_top:

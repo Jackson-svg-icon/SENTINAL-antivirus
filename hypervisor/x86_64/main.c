@@ -3,11 +3,14 @@
 #include "serial.h"
 #include "vmx.h"
 #include "vtd.h"
+#include "amdvi.h"
 #include "pci.h"
+#include "fb.h"
 #include "acpi.h"
 #include "guestmem.h"
 #include "../common/ringbuf.h"
 #include "../common/sptm.h"
+#include "../common/ctrr.h"
 
 /* SENTINEL Core x86_64 - Milestone 1: Multiboot2 -> Long Mode -> VMXON -> self-protection
  * (CR0.WP + EFER.NXE, hypervisor text RO in host tables) -> EPT hides hypervisor RAM ->
@@ -111,22 +114,31 @@ void hv_probe_pci_devices(void)
 {
     struct pci_device devs[VERDICT_MAX];
     int n = pci_scan_bus0(devs, (int)VERDICT_MAX);
+    int queued = 0;
     for (int i = 0; i < n; i++) {
         uint32_t bdf = ((uint32_t)devs[i].bus << 8) | devs[i].devfn;
+        if (amdvi_is_self_device(devs[i].bus, devs[i].devfn)) {
+            serial_print_hex("[HV] AMD-Vi IOMMU function bdf=", bdf);
+            serial_puts(" excluded from endpoint gatekeeper\n");
+            continue;
+        }
         uint32_t id = ((uint32_t)devs[i].vendor << 16) | devs[i].device;
         uint32_t cls = ((uint32_t)devs[i].base_class << 24) |
                        ((uint32_t)devs[i].subclass << 16) |
                        ((uint32_t)devs[i].prog_if << 8) | devs[i].revision;
         hv_ring_push(RING_TYPE_DEVICE_PROBE, id, bdf, cls, 0);
-        vtd_stage_device(devs[i].bus, devs[i].devfn); /* own empty staging domain */
+        vtd_stage_device(devs[i].bus, devs[i].devfn);   /* own empty staging domain */
+        amdvi_stage_device(devs[i].bus, devs[i].devfn); /* own empty 4-level I/O table */
         serial_print_hex("[HV] PCI device bdf=", bdf);
         serial_print_hex(" id=", id);
         serial_print_hex(" class=", cls);
         serial_puts("\n");
+        queued++;
     }
-    serial_print_hex("[HV] device probes queued=", (uint64_t)n);
+    serial_print_hex("[HV] device probes queued=", (uint64_t)queued);
     serial_puts("\n");
-    vtd_selftest_fault(); /* QEMU edu real DMA fault against staging default-deny */
+    vtd_selftest_fault();   /* QEMU edu real DMA fault against VT-d staging default-deny */
+    amdvi_selftest_fault(); /* QEMU edu real DMA fault against AMD-Vi staging default-deny */
 }
 extern void svm_main(uint64_t cr0_adj, uint64_t cr4_adj);
 extern void vmexit_entry(void);
@@ -224,6 +236,8 @@ static void build_host_tables(void){
             uint64_t phys = ((uint64_t)mb<<21) + ((uint64_t)i<<12);
             if (phys >= 0x100000ULL && phys < ro_end)
                 pt[i] = phys | 0x21ULL;              /* present + accessed, RO -> .text/.rodata locked (WP) */
+            else if (phys >= DOM1_CODE_GPA && phys < DOM1_CODE_END_GPA)
+                pt[i] = phys | 0x21ULL;              /* Dom1 code region RO+X (CTRR Dom1 .text + payload) */
             else
                 pt[i] = phys | NX | 0x23ULL;         /* present + RW + accessed + NX */
         }
@@ -248,6 +262,115 @@ static int host_text_is_readonly(void){
     (void)ro_end;
     return !(pte & 0x2ULL) && !(pte & (1ULL<<63));
 }
+
+/* ---- CTRR architecture hooks (x86_64 host page tables) ----
+ * Host identity tables map the low 16 MiB with 4 KiB pages. CTRR uses these
+ * hooks to flip only inactive Slot B / staging pages between R+X and RW+NX
+ * (never W+X), to verify read-only active .text mappings, to flush the TLB
+ * immediately, and to drive the hardware tick timeout from the ACPI PM timer
+ * (falling back to RDTSC when no FADT PM block exists). */
+static uint64_t *host_pte_ptr(uint64_t addr)
+{
+    if (addr < 0x100000ULL || addr >= 0x1000000ULL) return 0;
+    return &((uint64_t *)host_pt[(addr >> 21) & 7])[(addr >> 12) & 511];
+}
+
+int ctrr_arch_set_perm(uint64_t base, uint64_t len, int writable, int executable)
+{
+    if ((writable && executable) || (base & 0xFFFULL) || len == 0) return -1;
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t *pte = host_pte_ptr(base + (i << 12));
+        if (!pte || !(*pte & 1ULL)) return -1;
+        uint64_t phys = *pte & 0x000FFFFFFFFFF000ULL;
+        uint64_t flags = 0x21ULL;              /* present + accessed */
+        if (writable) flags |= 0x2ULL;
+        if (!executable) flags |= (1ULL << 63);
+        *pte = phys | flags;
+    }
+    return 0;
+}
+
+int ctrr_arch_check_readonly(uint64_t base, uint64_t len)
+{
+    if ((base & 0xFFFULL) || len == 0) return 0;
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t *pte = host_pte_ptr(base + (i << 12));
+        if (!pte || !(*pte & 1ULL) || (*pte & 0x2ULL)) return 0;
+    }
+    return 1;
+}
+
+int ctrr_arch_wx_ok(uint64_t base, uint64_t len)
+{
+    if ((base & 0xFFFULL) || len == 0) return 0;
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t *pte = host_pte_ptr(base + (i << 12));
+        if (!pte || !(*pte & 1ULL)) return 0;
+        int w = (*pte & 0x2ULL) != 0;
+        int x = (*pte & (1ULL << 63)) == 0;
+        if (w && x) return 0;
+    }
+    return 1;
+}
+
+void ctrr_arch_tlb_flush(uint64_t base, uint64_t len)
+{
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t a = base + (i << 12);
+        __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");
+    }
+    write_cr3(read_cr3());
+}
+
+static uint16_t ctrr_pm_port;
+static int ctrr_pm_probed;
+static uint32_t ctrr_pm_last;
+static uint64_t ctrr_pm_acc;
+
+uint64_t ctrr_arch_ticks(void)
+{
+    if (!ctrr_pm_probed) {
+        ctrr_pm_port = acpi_pm_timer_port();
+        ctrr_pm_probed = 1;
+        if (ctrr_pm_port) ctrr_pm_last = acpi_pm_timer_read(ctrr_pm_port);
+    }
+    if (ctrr_pm_port) {
+        uint32_t now = acpi_pm_timer_read(ctrr_pm_port);
+        ctrr_pm_acc += (uint64_t)((now - ctrr_pm_last) & 0x00FFFFFFu);
+        ctrr_pm_last = now;
+        return ctrr_pm_acc;
+    }
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+extern volatile uint8_t ctrr_pf_armed, ctrr_pf_hit;
+extern void ctrr_probe_store(uint64_t addr, uint8_t val);
+
+int ctrr_arch_probe_write_active(uint64_t addr)
+{
+    uint8_t orig = *(volatile uint8_t *)(uintptr_t)addr;
+    ctrr_pf_hit = 0;
+    ctrr_pf_armed = 1;
+    __asm__ volatile("" ::: "memory");
+    ctrr_probe_store(addr, orig);
+    __asm__ volatile("" ::: "memory");
+    ctrr_pf_armed = 0;
+    return ctrr_pf_hit ? 1 : 0;
+}
+
+void ctrr_arch_audit(uint32_t comp, uint32_t op, uint32_t arg)
+{
+    /* reason = audit op, gpa = component, aux = argument (untimed). */
+    hv_ring_push_untimed(RING_TYPE_CTRR_AUDIT, op, comp, arg, 0);
+}
+
+void ctrr_arch_log(const char *s) { serial_puts(s); }
 
 static uint64_t make_desc(uint32_t base, uint32_t limit, uint8_t access, uint8_t flags_hi){
     uint64_t d=0;
@@ -291,7 +414,8 @@ void build_guest_tables(void){
                 uint64_t gpa=((uint64_t)blk<<21)+((uint64_t)i<<12);
                 if (gpa < 0x100000ULL) continue;             /* low 1 MiB non-present */
                 if ((gpa >= 0x800000ULL && gpa < 0x810000ULL) ||
-                    (gpa >= DOM1_CODE_GPA && gpa < DOM1_CODE_END_GPA))
+                    (gpa >= DOM1_CODE_GPA && gpa < DOM1_CODE_END_GPA) ||
+                    (gpa >= DOM0_KERNEL_RX_GPA && gpa < DOM0_KERNEL_RX_END_GPA))
                     pt[i]=gpa|LEAF;                          /* code: executable */
                 else
                     pt[i]=gpa|LEAF_NX;                       /* data/PT: NX */
@@ -330,6 +454,8 @@ void guestmem_mark_sptm(uint64_t ring_pa)
     }
     sptm_set_range(0x800000ULL, 0x10000ULL, SPTM_GUEST_CODE);         /* Dom0 code */
     sptm_set_range(0x810000ULL, 0x7F0000ULL, SPTM_GUEST_DATA);        /* Dom0 data */
+    sptm_set_range(DOM0_KERNEL_RX_GPA, DOM0_KERNEL_RX_END_GPA - DOM0_KERNEL_RX_GPA,
+                   SPTM_GUEST_CODE);                                   /* guest AV .text R+X */
     sptm_set_range(GUEST_PML4_GPA, GUEST_PT_END_GPA - GUEST_PML4_GPA, SPTM_GUEST_PT);
     /* Ring GPA window reserved for Dom1 (Dom1 NPT aliases GPA 0x870000 to
        PA(&trap_ring)); mark the GPA frame AI_PRIVATE for trap classification. */
@@ -455,7 +581,9 @@ static void build_ept_m1(void){
         for (int i=0;i<512;i++){
             uint64_t phys=((uint64_t)blk<<21)+((uint64_t)i<<12);
             if (phys>=0x100000ULL && phys<0x800000ULL) pt[i]=0; /* hidden HV RAM */
-            else if (phys>=0x800000ULL && phys<0x810000ULL) pt[i]=phys|EPT_WB|EPT_AF_DF|0x5ULL; /* R+X */
+            else if ((phys>=0x800000ULL && phys<0x810000ULL) ||
+                     (phys>=DOM0_KERNEL_RX_GPA && phys<DOM0_KERNEL_RX_END_GPA))
+                pt[i]=phys|EPT_WB|EPT_AF_DF|0x5ULL; /* R+X */
             else if (phys>=GUEST_PML4_GPA && phys<GUEST_PT_END_GPA)
                 pt[i]=phys|EPT_WB|EPT_AF_DF|EPT_NX|0x1ULL; /* guest PT: R-only NX A|D */
             else if (phys==DOM1_RING_GPA ||
@@ -489,10 +617,18 @@ int vmexit_dispatch(struct guest_regs *r){
         if (r->rax == 0xDEADULL){
             serial_puts("[GUEST] payload signalled end\n");
             if (current_domain == 1) {
-                int applied = vtd_apply_verdicts(&trap_ring);
-                serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
-                serial_puts("\n");
-                vtd_verify_expiry();
+                if (vtd_present()) {
+                    int applied = vtd_apply_verdicts(&trap_ring);
+                    serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
+                    serial_puts("\n");
+                    vtd_verify_expiry();
+                }
+                if (amdvi_present()) {
+                    int aapplied = amdvi_apply_verdicts(&trap_ring);
+                    serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)aapplied);
+                    serial_puts("\n");
+                    amdvi_verify_expiry();
+                }
             }
             return 1;
         }
@@ -500,6 +636,7 @@ int vmexit_dispatch(struct guest_regs *r){
         return 0; /* resume */
     }
     if (vtd_present()) { vtd_poll_faults(); vtd_tick(); } /* FRCD decode+revoke+block; grant TTL expiry */
+    if (amdvi_present()) { amdvi_poll_faults(); amdvi_tick(); } /* Event Log IOPF decode+revoke+block; grant TTL expiry */
     if (reason == EXIT_REASON_MSR_WRITE){
         /* Exit qualification = MSR index. Suppress the write (do not relay to hardware). */
         ring_push(2, reason, qual, 0, rip);
@@ -536,7 +673,10 @@ int vmexit_dispatch(struct guest_regs *r){
             return 0; /* resume: read faulted, guest continues */
         }
         if (is_write) { /* write attempt on RX code page */
-            serial_puts("[PASS] EPT write-violation on locked R+X code page trapped\n");
+            if (gpa >= DOM0_KERNEL_RX_GPA && gpa < DOM0_KERNEL_RX_END_GPA)
+                serial_puts("[PASS] EPT write-violation on guest AV .text (DOM0_KERNEL_RX R+X) trapped\n");
+            else
+                serial_puts("[PASS] EPT write-violation on locked R+X code page trapped\n");
             serial_print_hex("  gpa=", gpa); serial_puts("\n");
             if (vmw(VMCS_GUEST_RIP, rip + ilen, "eptwr_rip_advance")!=0) return 1;
             return 0; /* resume: write suppressed, guest continues */
@@ -716,6 +856,7 @@ static void build_dom1_ept(void){
 
 void kmain(void){
     serial_init();
+    { extern uint32_t mb2_magic, mb2_info_ptr; fb_init(mb2_magic, mb2_info_ptr); }
     install_host_idt();
     sptm_init();
     serial_puts("[SENTINEL] x86_64 hypervisor starting (Multiboot2, Long Mode)\n");
@@ -789,6 +930,8 @@ void kmain(void){
 
     /* VT-d DMA fence init (runs pre-VMXON; verifiable even where nested VMX is blocked). */
     { int vr = vtd_init(); if (vr == 0) serial_puts("[PASS] VT-d DMA fence armed (default-deny)\n"); }
+    /* AMD-Vi DMA fence init (IVRS -> MMIO, 65,536 default-deny DTEs). */
+    { int ar = amdvi_init(); if (ar == 0) serial_puts("[PASS] AMD-Vi DMA fence armed (default-deny)\n"); }
 
     if (is_amd && amd_svm) { svm_main(read_cr0(), read_cr4()); cpu_halt_forever(); }
 
@@ -851,6 +994,8 @@ void kmain(void){
     if (guestmem_validator_selftest(phys_of(ept_pml4), phys_of(dom1_ept_pml4), 1) != 0) {
         serial_puts("[FAIL] SPTM v2 validator self-test (EPT)\n"); cpu_halt_forever();
     }
+    if (ctrr_init() != 0) { serial_puts("[FAIL] CTRR init (VMX)\n"); cpu_halt_forever(); }
+    (void)ctrr_selftest();
     hv_probe_pci_devices();
 
     if (setup_vmcs(cr0f, cr4f, vmcs_region, ept_pml4, (void*)(uintptr_t)GUEST_PML4_GPA, 0xF80000ULL,

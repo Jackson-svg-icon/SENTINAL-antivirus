@@ -4,17 +4,20 @@ CC      := aarch64-linux-gnu-gcc
 LD      := aarch64-linux-gnu-ld
 OBJCOPY := aarch64-linux-gnu-objcopy
 CFLAGS  := -ffreestanding -nostdlib -nostartfiles -march=armv8.2-a -mgeneral-regs-only \
-           -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -O2
+           -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -O2 -I. -I../common
 LDFLAGS := -T linker.ld -nostdlib -static --no-relax
-OBJS    := boot.o main.o uart.o guest.o dom1.o sptm.o
+OBJS    := boot.o main.o uart.o guest.o dom1.o sptm.o ctrr_crypto.o ctrr.o
 VPATH   := ../common
 QEMU_BIN ?= qemu-system-aarch64
 TIMEOUT ?= 10
 
 all: kernel.elf
 
-kernel.elf: $(OBJS)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+kernel.elf: $(OBJS) ctrr_policy_gen.h ../x86_64/tools/gen_ctrr_policy.py ../x86_64/tools/link_with_ctrr.sh
+	sh ../x86_64/tools/link_with_ctrr.sh "$(CC)" "$(CFLAGS)" "$(LD)" "$(LDFLAGS)" $@ ../common/ctrr.c ctrr.o ctrr_policy_gen.h ../x86_64/tools/gen_ctrr_policy.py $(OBJS)
+
+ctrr.o: ../common/ctrr.c ../common/ctrr.h ../common/ctrr_fixtures.h ../common/ctrr_crypto.h ../common/sptm.h ctrr_policy_gen.h
+	$(CC) $(CFLAGS) -c $< -o $@
 
 %.o: %.S
 	$(CC) $(CFLAGS) -c $< -o $@

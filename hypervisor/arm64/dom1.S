@@ -12,7 +12,7 @@ dom1_entry:
     ldr w23, [x21]                /* head */
     ldr w24, [x21, #4]            /* tail */
     cmp w23, w24
-    b.eq .Ld_loop                 /* spin (WFI would wait for IRQ that never comes) */
+    b.eq .Ld_finish                /* ring drained */
     /* slot address = ring + 8 + tail*40 */
     mov w25, w24
     mov x26, #40
@@ -48,9 +48,8 @@ dom1_entry:
     mov w24, #0
 .Ld_adv:
     str w24, [x21, #4]            /* tail = next */
-    add x22, x22, #1
-    cmp x22, #2
-    b.lt .Ld_loop
+    b .Ld_loop
+.Ld_finish:
     adr x19, .Ld_done
     bl .Ld_prints
     hvc #0

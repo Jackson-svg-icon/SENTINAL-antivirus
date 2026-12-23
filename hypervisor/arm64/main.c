@@ -3,6 +3,7 @@
 #include "uart.h"
 #include "../common/ringbuf.h"
 #include "../common/sptm.h"
+#include "../common/ctrr.h"
 
 /* SENTINEL Core ARM64 - Milestone 4: EL2 hypervisor in QEMU (virt,virtualization=on).
  * EL2 stage-1 identity tables (kernel RO+X, SCTLR_EL2.WXN=1) + stage-2 tables hiding
@@ -46,7 +47,9 @@ static uint8_t el2_l1a[4096] __attribute__((aligned(4096))); /* 0..1 GiB */
 static uint8_t el2_l1b[4096] __attribute__((aligned(4096))); /* 1..2 GiB */
 static uint8_t el2_l2a[4096] __attribute__((aligned(4096)));
 static uint8_t el2_l2b[4096] __attribute__((aligned(4096)));
-static uint8_t el2_l3[4096] __attribute__((aligned(4096))); /* splits first 2 MiB block: text RO+X, stack/data RW */
+static uint8_t el2_l3[4096] __attribute__((aligned(4096))); /* 0x40000000..0x40200000: text RO+X, bss RW */
+static uint8_t el2_l3_bss[4096] __attribute__((aligned(4096))); /* 0x40200000..0x40400000: RW NX */
+static uint8_t el2_dom1_l3[4096] __attribute__((aligned(4096))); /* 0x44000000..0x44200000: Dom1 code RO+X */
 
 /* Stage-2 tables. */
 static uint8_t s2_root[4096] __attribute__((aligned(4096)));
@@ -132,6 +135,7 @@ static void build_tables(void){
     /* --- EL2 stage-1: identity VA==PA, 0..2 GiB --- */
     memset(el2_root,0,4096); memset(el2_l1a,0,4096); memset(el2_l1b,0,4096);
     memset(el2_l2a,0,4096); memset(el2_l2b,0,4096); memset(el2_l3,0,4096);
+    memset(el2_l3_bss,0,4096); memset(el2_dom1_l3,0,4096);
     uint64_t *er=(uint64_t*)el2_root, *e1a=(uint64_t*)el2_l1a, *e1b=(uint64_t*)el2_l1b;
     uint64_t *e2a=(uint64_t*)el2_l2a, *e2b=(uint64_t*)el2_l2b;
     /* VA layout: L0[0] covers 0..512GiB; L1[0]=0..1GiB, L1[1]=1..2GiB. */
@@ -145,14 +149,28 @@ static void build_tables(void){
         uint64_t base_b=0x40000000ULL+((uint64_t)i<<21);
         e2b[i]=s1_block(base_b,0,0,1);
     }
-    /* Split first 2 MiB block (kernel) into 4K pages: text/rodata RO+X, rest RW+XN
-       (stack lives in the RW part; SCTLR_EL2.WXN makes RW pages XN). */
+    /* Split RAM 0x40000000..0x40400000 into 4K pages so CTRR can flip Slot B
+       and staging pages between R+X and RW+NX (never W+X). Text/rodata is
+       RO+X; data/bss is RW+XN (SCTLR_EL2.WXN). */
     e2b[0]=s1_table(pa(el2_l3));
+    e2b[1]=s1_table(pa(el2_l3_bss));
     uint64_t *e3=(uint64_t*)el2_l3;
+    uint64_t *e3b=(uint64_t*)el2_l3_bss;
     for (int i=0;i<512;i++){
         uint64_t phys=RAM_BASE+((uint64_t)i<<12);
         if (phys<ro_end) e3[i]=s1_page(phys,0,1,0); /* RO+X */
         else e3[i]=s1_page(phys,0,0,1);             /* RW+XN */
+        uint64_t phys2=RAM_BASE+0x200000ULL+((uint64_t)i<<12);
+        if (phys2<ro_end) e3b[i]=s1_page(phys2,0,1,0);
+        else e3b[i]=s1_page(phys2,0,0,1);
+    }
+    /* Dom1 code block 0x44000000..0x44200000: 4K RO+X pages for CTRR Dom1
+       policy hash/read-only checks and active-.text write-fault probes. */
+    e2b[32]=s1_table(pa(el2_dom1_l3));
+    uint64_t *e3d=(uint64_t*)el2_dom1_l3;
+    for (int i=0;i<512;i++){
+        uint64_t phys=0x44000000ULL+((uint64_t)i<<12);
+        e3d[i]=s1_page(phys,0,1,0); /* RO+X */
     }
 
     /* --- Stage-2: IPA==PA, 0..2 GiB; hypervisor [RAM_BASE,HV_END) unmapped --- */
@@ -189,9 +207,122 @@ static void build_tables(void){
     }
     sptm_set_range(0x42000000ULL, 0x200000ULL, SPTM_GUEST_CODE);
     sptm_set_range(0x43000000ULL, 0x100000ULL, SPTM_GUEST_DATA);
+    sptm_set_range(0x44000000ULL, 0x100000ULL, SPTM_AI_PRIVATE); /* Dom1 watchdog code */
 }
 
 static void hang(void);
+
+/* ---- CTRR architecture hooks (EL2 stage-1 4K tables) ----
+ * EL2 identity tables map 0x40000000..0x40400000 and 0x44000000..0x44200000
+ * with 4 KiB pages. CTRR flips only inactive Slot B / staging pages between
+ * R+X and RW+NX (never W+X), checks active .text mappings are read-only,
+ * flushes the TLB immediately with TLBI VAE2IS + TTBR0_EL2 reload, drives the
+ * update-window timeout from CNTPCT_EL0, and probes active .text with a real
+ * EL2 store whose permission fault is recovered by el2_sync_current. */
+static volatile uint8_t ctrr_probe_hit;
+static volatile uint64_t ctrr_probe_addr;
+static volatile uint32_t ctrr_probe_armed;
+
+static uint64_t *ctrr_pte_ptr(uint64_t addr)
+{
+    if (addr >= 0x40000000ULL && addr < 0x40200000ULL)
+        return &((uint64_t *)el2_l3)[(addr - 0x40000000ULL) >> 12];
+    if (addr >= 0x40200000ULL && addr < 0x40400000ULL)
+        return &((uint64_t *)el2_l3_bss)[(addr - 0x40200000ULL) >> 12];
+    if (addr >= 0x44000000ULL && addr < 0x44200000ULL)
+        return &((uint64_t *)el2_dom1_l3)[(addr - 0x44000000ULL) >> 12];
+    return 0;
+}
+
+int ctrr_arch_set_perm(uint64_t base, uint64_t len, int writable, int executable)
+{
+    if ((writable && executable) || (base & 0xFFFULL) || len == 0) return -1;
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t *pte = ctrr_pte_ptr(base + (i << 12));
+        if (!pte || (*pte & 3ULL) != 3ULL) return -1;
+        uint64_t d = *pte & 0x0000FFFFFFFFF000ULL; /* output address, identity VA==PA */
+        d |= 3ULL;               /* valid page descriptor */
+        d |= (3ULL << 8);        /* inner shareable */
+        d |= (1ULL << 10);       /* AF */
+        if (!writable) d |= (1ULL << 7);                    /* AP[2]: read-only */
+        if (!executable) d |= (1ULL << 53) | (1ULL << 54);  /* PXN | UXN */
+        *pte = d;
+    }
+    return 0;
+}
+
+int ctrr_arch_check_readonly(uint64_t base, uint64_t len)
+{
+    if ((base & 0xFFFULL) || len == 0) return 0;
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t *pte = ctrr_pte_ptr(base + (i << 12));
+        if (!pte || (*pte & 3ULL) != 3ULL || !(*pte & (1ULL << 7))) return 0;
+    }
+    return 1;
+}
+
+int ctrr_arch_wx_ok(uint64_t base, uint64_t len)
+{
+    if ((base & 0xFFFULL) || len == 0) return 0;
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t *pte = ctrr_pte_ptr(base + (i << 12));
+        if (!pte || (*pte & 3ULL) != 3ULL) return 0;
+        int w = (*pte & (1ULL << 7)) == 0;   /* AP[2]==0 -> writable */
+        int x = (*pte & (1ULL << 53)) == 0;  /* PXN==0 -> executable at EL2 */
+        if (w && x) return 0;
+    }
+    return 1;
+}
+
+void ctrr_arch_tlb_flush(uint64_t base, uint64_t len)
+{
+    uint64_t pages = (len + 0xFFFULL) >> 12;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t va = (base + (i << 12)) >> 12;
+        __asm__ volatile("tlbi vae2is, %0" :: "r"(va) : "memory");
+    }
+    __asm__ volatile("dsb ish; isb" ::: "memory");
+    uint64_t ttbr;
+    __asm__ volatile("mrs %0, TTBR0_EL2" : "=r"(ttbr));
+    __asm__ volatile("msr TTBR0_EL2, %0" :: "r"(ttbr) : "memory");
+    __asm__ volatile("isb" ::: "memory");
+}
+
+uint64_t ctrr_arch_ticks(void)
+{
+    uint64_t v;
+    __asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(v));
+    return v;
+}
+
+__attribute__((noinline))
+static void ctrr_probe_store(uint64_t addr, uint8_t val)
+{
+    __asm__ volatile("strb %w1, [%0]" :: "r"(addr), "r"((uint32_t)val) : "memory");
+}
+
+int ctrr_arch_probe_write_active(uint64_t addr)
+{
+    uint8_t orig = *(volatile uint8_t *)(uintptr_t)addr;
+    ctrr_probe_hit = 0;
+    ctrr_probe_addr = addr;
+    ctrr_probe_armed = 1;
+    __asm__ volatile("" ::: "memory");
+    ctrr_probe_store(addr, orig);
+    __asm__ volatile("" ::: "memory");
+    ctrr_probe_armed = 0;
+    return ctrr_probe_hit ? 1 : 0;
+}
+
+void ctrr_arch_audit(uint32_t comp, uint32_t op, uint32_t arg)
+{
+    ring_push(RING_TYPE_CTRR_AUDIT, op, comp, arg);
+}
+
+void ctrr_arch_log(const char *s) { uart_puts(s); }
 
 /* EL2 sync handler (from lower EL). Signature by asm stub: x0=ESR, x1=FAR, x2=ELR. */
 void el2_sync_from_lower(uint64_t esr, uint64_t far, uint64_t elr)
@@ -239,14 +370,23 @@ void el2_sync_from_lower(uint64_t esr, uint64_t far, uint64_t elr)
 
 static void hang(void){ for(;;) __asm__ volatile("wfi"); }
 
-/* EL2-current sync exceptions (should not happen in M4 happy path). */
+/* EL2-current sync exceptions: recover the armed CTRR active-.text write
+ * probe (permission fault on EL2 stage-1 RO+X page); anything else is fatal. */
 void el2_sync_current(uint64_t esr, uint64_t far, uint64_t elr)
 {
+    uint64_t ec = esr >> 26;
+    if (ctrr_probe_armed && far == ctrr_probe_addr &&
+        (ec == 0x25 || ec == 0x24) && (esr & (1ULL << 6))) {
+        ctrr_probe_hit = 1;
+        ctrr_probe_armed = 0;
+        MSR_ELR_EL2(elr + 4);
+        return;
+    }
     uart_puts("[FAIL] exception at EL2 itself\n");
     uart_print_hex("  esr_el2=", esr); uart_puts("\n");
     uart_print_hex("  far_el2=", far); uart_puts("\n");
     uart_print_hex("  elr_el2=", elr); uart_puts("\n");
-    uart_print_hex("  ec=", esr >> 26); uart_puts("\n");
+    uart_print_hex("  ec=", ec); uart_puts("\n");
     hang();
 }
 
@@ -281,6 +421,15 @@ void kmain(void)
         uart_puts("[PASS] self-protection: SCTLR_EL2.WXN=1, EL2 MMU on (kernel pages RO+X)\n");
     else
         uart_puts("[FAIL] SCTLR_EL2.WXN/M readback\n");
+
+    /* CTRR: verify active Core + Dom1 .text hashes/RO mappings, run the
+       A/B slot commit / cold-boot fallback / anti-rollback / timeout self-test
+       with real EL2 permission-fault probes, then launch the EL1 guest. */
+    if (ctrr_init() != 0) {
+        uart_puts("[FAIL] CTRR init (ARM64 EL2)\n");
+        hang();
+    }
+    (void)ctrr_selftest();
 
     /* Stage-2 + HCR: VM on, RW=1 (AArch64 EL1 guest). VTCR: 40b IPA, 4K, SL0=1
        (start L1; SL0=2/L0 requires 44b PA per ARM S2InvalidSL — QEMU enforces it).

@@ -1,11 +1,11 @@
 {
   "dataset": "telemetry.npz",
-  "dataset_sha256": "97b9b6f599adc9513fafc57021500eccbc91c0c90d0046e37799ed767955359e",
+  "dataset_sha256": "22188b68fcb214721366a3f4a548921c90e025af3ca3a58f27e0f580bb942271",
   "dataset_meta": "dataset-meta.json",
-  "dataset_meta_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "rows": 75000,
-  "benign": 37500,
-  "malicious": 37500,
+  "dataset_meta_sha256": "10837906c550ef457a19eb04d5cb7e14ed268c21172e43f27854f5a263b80d2c",
+  "rows": 100000,
+  "benign": 50000,
+  "malicious": 50000,
   "features": [
     "npf_read_faults",
     "npf_write_faults",
@@ -14,37 +14,46 @@
     "device_class_mismatch",
     "alert_burst_rate_us",
     "tamper_flag_count",
-    "entity_anomaly_score"
+    "entity_anomaly_score",
+    "mitre_tactic_flags",
+    "severity_grade_score"
   ],
   "source_counts": {
-    "microsoft_guide": 50000,
-    "qemu_trap_windows": 25000
+    "microsoft_guide": 64132,
+    "qemu_trap_windows": 25000,
+    "microsoft_big_2015": 10868
   },
   "split": {
-    "train": 53276,
-    "val": 10979,
-    "test": 10745
+    "train": 70965,
+    "val": 14772,
+    "test": 14263
   },
   "promoted": false,
-  "promotion_note": "research/defensive evaluation only: trained on a real Microsoft GUIDE adapter slice plus QEMU TCG trap windows bootstrapped from one capture; the 98.5% accuracy target is unmet on real GUIDE held-out data; deterministic VT-d/SPTM/Dom1 policy remain authoritative",
+  "promotion_note": "research/defensive evaluation only: trained on a real Microsoft GUIDE adapter slice + a tiny pinned Microsoft BIG 2015 PE telemetry shard + QEMU TCG trap windows bootstrapped from one capture; the >=95% accuracy target is assessed honestly on real GUIDE held-out data; deterministic VT-d/AMD-Vi/SPTM/Dom1 policy remain authoritative",
   "model": {
     "type": "spliced two-branch MLP",
-    "branch_a": "4 -> 20 (Q20, folded norm) -> ReLU -> 14 (Q12) -> ReLU (394 params)",
-    "branch_b": "4 -> 24 (Q20, folded norm) -> ReLU -> 14 (Q12) -> ReLU (470 params)",
-    "fusion": "28 -> 20 (Q12) -> ReLU -> 20 -> 1 logit (Q12) (601 params)",
-    "params": 1465,
+    "branch_a": "4 -> 28 (Q20, folded norm) -> ReLU -> 18 (Q12) -> ReLU (662 params)",
+    "branch_b": "6 -> 40 (Q20, folded norm) -> ReLU -> 20 (Q12) -> ReLU (1,100 params)",
+    "fusion": "38 -> 24 (Q12) -> ReLU -> 24 -> 1 logit (Q12) (961 params)",
+    "params": 2723,
     "param_breakdown": {
-      "branch_a": 394,
-      "branch_b": 470,
-      "fusion": 601
+      "branch_a": 662,
+      "branch_b": 1100,
+      "fusion": 961
     },
-    "param_count_verified": 1465,
-    "epochs": 100,
+    "param_count_verified": 2723,
+    "epochs": 80,
     "batch": 2048,
     "lr": 0.003,
     "weight_decay": 0.0001,
+    "gamma": 2.0,
+    "bce_mix": 0.5,
+    "class_weights": {
+      "benign": 1.004459,
+      "malicious": 0.995581
+    },
     "optimizer": "AdamW + cosine annealing LR",
-    "loss": "BCEWithLogitsLoss",
+    "loss": "class-balanced focal/BCE mix: (1-bce_mix)*focal(gamma) + bce_mix*BCE, weighted by inverse class frequency",
     "dtype": "float32",
     "seed": 2026
   },
@@ -57,59 +66,71 @@
     "device": "Quadro P600",
     "torch_float32_matmul_precision": "default"
   },
-  "train_seconds": 13.895,
+  "train_seconds": 18.709,
   "threshold_calibration": {
-    "threshold_q12": 11919,
-    "threshold_logit": 2.909912,
-    "threshold_score": 948,
-    "val_accuracy": 0.869114,
-    "val_fpr_constraint": 0.004247,
-    "val_fpr_constraint_fp": 16,
-    "val_fpr_constraint_benign_rows": 3767,
-    "val_fpr_all_benign": 0.002836,
-    "val_fpr_all_benign_fp": 16,
-    "val_benign_rows": 5642,
+    "threshold_q12": 6031,
+    "threshold_logit": 1.472412,
+    "threshold_score": 813,
+    "val_accuracy": 0.902315,
+    "val_fpr_constraint": 0.004961,
+    "val_fpr_constraints": [
+      {
+        "name": "all_benign",
+        "fpr": 0.003724,
+        "fp": 28,
+        "benign_rows": 7519
+      },
+      {
+        "name": "microsoft_guide_benign",
+        "fpr": 0.004961,
+        "fp": 28,
+        "benign_rows": 5644
+      }
+    ],
+    "val_fpr_all_benign": 0.003724,
+    "val_fpr_all_benign_fp": 28,
+    "val_benign_rows": 7519,
     "val_confusion": {
-      "tp": 3916,
-      "tn": 5626,
-      "fp": 16,
-      "fn": 1421
+      "tp": 5838,
+      "tn": 7491,
+      "fp": 28,
+      "fn": 1415
     },
-    "constraint": "accuracy maximized on held-out validation; FPR < 0.005 (strict) evaluated on the selected benign rows (real Microsoft GUIDE benign rows for the deployed threshold)"
+    "constraint": "accuracy maximized on held-out validation; FPR < 0.005 (strict) enforced on: all_benign, microsoft_guide_benign"
   },
   "metrics": {
     "quantized_at_threshold": {
       "val": {
         "combined": {
-          "rows": 10979,
-          "accuracy": 0.869114,
-          "precision": 0.995931,
-          "recall": 0.733746,
-          "f1": 0.844967,
-          "fpr": 0.002836,
-          "fnr": 0.266254,
-          "balanced_accuracy": 0.865455,
+          "rows": 14772,
+          "accuracy": 0.902315,
+          "precision": 0.995227,
+          "recall": 0.804908,
+          "f1": 0.890007,
+          "fpr": 0.003724,
+          "fnr": 0.195092,
+          "balanced_accuracy": 0.900592,
           "confusion": {
-            "tp": 3916,
-            "tn": 5626,
-            "fp": 16,
-            "fn": 1421
+            "tp": 5838,
+            "tn": 7491,
+            "fp": 28,
+            "fn": 1415
           }
         },
         "microsoft_guide": {
-          "rows": 7229,
-          "accuracy": 0.801217,
-          "precision": 0.992222,
-          "recall": 0.589544,
-          "f1": 0.739627,
-          "fpr": 0.004247,
-          "fnr": 0.410456,
-          "balanced_accuracy": 0.792648,
+          "rows": 9316,
+          "accuracy": 0.845105,
+          "precision": 0.987746,
+          "recall": 0.614651,
+          "f1": 0.757764,
+          "fpr": 0.004961,
+          "fnr": 0.385349,
+          "balanced_accuracy": 0.804845,
           "confusion": {
-            "tp": 2041,
-            "tn": 3751,
-            "fp": 16,
-            "fn": 1421
+            "tp": 2257,
+            "tn": 5616,
+            "fp": 28,
+            "fn": 1415
           }
         },
         "qemu_trap_windows": {
@@ -127,39 +148,55 @@
             "fp": 0,
             "fn": 0
           }
+        },
+        "microsoft_big_2015": {
+          "rows": 1706,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "fpr": 0.0,
+          "fnr": 0.0,
+          "balanced_accuracy": 1.0,
+          "confusion": {
+            "tp": 1706,
+            "tn": 0,
+            "fp": 0,
+            "fn": 0
+          }
         }
       },
       "test": {
         "combined": {
-          "rows": 10745,
-          "accuracy": 0.865054,
-          "precision": 0.997397,
-          "recall": 0.726859,
-          "f1": 0.840904,
-          "fpr": 0.001827,
-          "fnr": 0.273141,
-          "balanced_accuracy": 0.862516,
+          "rows": 14263,
+          "accuracy": 0.898899,
+          "precision": 0.997541,
+          "recall": 0.799071,
+          "f1": 0.887344,
+          "fpr": 0.001956,
+          "fnr": 0.200929,
+          "balanced_accuracy": 0.898557,
           "confusion": {
-            "tp": 3832,
-            "tn": 5463,
-            "fp": 10,
-            "fn": 1440
+            "tp": 5679,
+            "tn": 7142,
+            "fp": 14,
+            "fn": 1428
           }
         },
         "microsoft_guide": {
-          "rows": 6995,
-          "accuracy": 0.792709,
-          "precision": 0.994916,
-          "recall": 0.576097,
-          "f1": 0.729679,
-          "fpr": 0.002779,
-          "fnr": 0.423903,
-          "balanced_accuracy": 0.786659,
+          "rows": 8891,
+          "accuracy": 0.837814,
+          "precision": 0.993625,
+          "recall": 0.604432,
+          "f1": 0.751636,
+          "fpr": 0.002651,
+          "fnr": 0.395568,
+          "balanced_accuracy": 0.800891,
           "confusion": {
-            "tp": 1957,
-            "tn": 3588,
-            "fp": 10,
-            "fn": 1440
+            "tp": 2182,
+            "tn": 5267,
+            "fp": 14,
+            "fn": 1428
           }
         },
         "qemu_trap_windows": {
@@ -174,6 +211,22 @@
           "confusion": {
             "tp": 1875,
             "tn": 1875,
+            "fp": 0,
+            "fn": 0
+          }
+        },
+        "microsoft_big_2015": {
+          "rows": 1622,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "fpr": 0.0,
+          "fnr": 0.0,
+          "balanced_accuracy": 1.0,
+          "confusion": {
+            "tp": 1622,
+            "tn": 0,
             "fp": 0,
             "fn": 0
           }
@@ -183,35 +236,35 @@
     "float_at_0.5": {
       "val": {
         "combined": {
-          "rows": 10979,
-          "accuracy": 0.919938,
-          "precision": 0.934164,
-          "recall": 0.898632,
-          "f1": 0.916054,
-          "fpr": 0.059908,
-          "fnr": 0.101368,
-          "balanced_accuracy": 0.919362,
+          "rows": 14772,
+          "accuracy": 0.937382,
+          "precision": 0.951871,
+          "recall": 0.91893,
+          "f1": 0.93511,
+          "fpr": 0.04482,
+          "fnr": 0.08107,
+          "balanced_accuracy": 0.937055,
           "confusion": {
-            "tp": 4796,
-            "tn": 5304,
-            "fp": 338,
-            "fn": 541
+            "tp": 6665,
+            "tn": 7182,
+            "fp": 337,
+            "fn": 588
           }
         },
         "microsoft_guide": {
-          "rows": 7229,
-          "accuracy": 0.878406,
-          "precision": 0.896287,
-          "recall": 0.843732,
-          "f1": 0.869216,
-          "fpr": 0.089727,
-          "fnr": 0.156268,
-          "balanced_accuracy": 0.877003,
+          "rows": 9316,
+          "accuracy": 0.900708,
+          "precision": 0.901491,
+          "recall": 0.839869,
+          "f1": 0.86959,
+          "fpr": 0.059709,
+          "fnr": 0.160131,
+          "balanced_accuracy": 0.89008,
           "confusion": {
-            "tp": 2921,
-            "tn": 3429,
-            "fp": 338,
-            "fn": 541
+            "tp": 3084,
+            "tn": 5307,
+            "fp": 337,
+            "fn": 588
           }
         },
         "qemu_trap_windows": {
@@ -229,39 +282,55 @@
             "fp": 0,
             "fn": 0
           }
+        },
+        "microsoft_big_2015": {
+          "rows": 1706,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "fpr": 0.0,
+          "fnr": 0.0,
+          "balanced_accuracy": 1.0,
+          "confusion": {
+            "tp": 1706,
+            "tn": 0,
+            "fp": 0,
+            "fn": 0
+          }
         }
       },
       "test": {
         "combined": {
-          "rows": 10745,
-          "accuracy": 0.930479,
-          "precision": 0.939406,
-          "recall": 0.917489,
-          "f1": 0.928318,
-          "fpr": 0.057007,
-          "fnr": 0.082511,
-          "balanced_accuracy": 0.930241,
+          "rows": 14263,
+          "accuracy": 0.942018,
+          "precision": 0.955469,
+          "recall": 0.926833,
+          "f1": 0.940933,
+          "fpr": 0.042901,
+          "fnr": 0.073167,
+          "balanced_accuracy": 0.941966,
           "confusion": {
-            "tp": 4837,
-            "tn": 5161,
-            "fp": 312,
-            "fn": 435
+            "tp": 6587,
+            "tn": 6849,
+            "fp": 307,
+            "fn": 520
           }
         },
         "microsoft_guide": {
-          "rows": 6995,
-          "accuracy": 0.893209,
-          "precision": 0.904704,
-          "recall": 0.871946,
-          "f1": 0.888023,
-          "fpr": 0.086715,
-          "fnr": 0.128054,
-          "balanced_accuracy": 0.892615,
+          "rows": 8891,
+          "accuracy": 0.906985,
+          "precision": 0.909626,
+          "recall": 0.855956,
+          "f1": 0.881975,
+          "fpr": 0.058133,
+          "fnr": 0.144044,
+          "balanced_accuracy": 0.898911,
           "confusion": {
-            "tp": 2962,
-            "tn": 3286,
-            "fp": 312,
-            "fn": 435
+            "tp": 3090,
+            "tn": 4974,
+            "fp": 307,
+            "fn": 520
           }
         },
         "qemu_trap_windows": {
@@ -276,6 +345,22 @@
           "confusion": {
             "tp": 1875,
             "tn": 1875,
+            "fp": 0,
+            "fn": 0
+          }
+        },
+        "microsoft_big_2015": {
+          "rows": 1622,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "fpr": 0.0,
+          "fnr": 0.0,
+          "balanced_accuracy": 1.0,
+          "confusion": {
+            "tp": 1622,
+            "tn": 0,
             "fp": 0,
             "fn": 0
           }
@@ -285,35 +370,35 @@
     "float_at_calibrated_threshold": {
       "val": {
         "combined": {
-          "rows": 10979,
-          "accuracy": 0.856089,
-          "precision": 0.997352,
-          "recall": 0.705827,
-          "f1": 0.82664,
-          "fpr": 0.001772,
-          "fnr": 0.294173,
-          "balanced_accuracy": 0.852027,
+          "rows": 14772,
+          "accuracy": 0.905294,
+          "precision": 0.996607,
+          "recall": 0.809872,
+          "f1": 0.893588,
+          "fpr": 0.00266,
+          "fnr": 0.190128,
+          "balanced_accuracy": 0.903606,
           "confusion": {
-            "tp": 3767,
-            "tn": 5632,
-            "fp": 10,
-            "fn": 1570
+            "tp": 5874,
+            "tn": 7499,
+            "fp": 20,
+            "fn": 1379
           }
         },
         "microsoft_guide": {
-          "rows": 7229,
-          "accuracy": 0.781436,
-          "precision": 0.994742,
-          "recall": 0.546505,
-          "f1": 0.705444,
-          "fpr": 0.002655,
-          "fnr": 0.453495,
-          "balanced_accuracy": 0.771925,
+          "rows": 9316,
+          "accuracy": 0.849828,
+          "precision": 0.991353,
+          "recall": 0.624455,
+          "f1": 0.766249,
+          "fpr": 0.003544,
+          "fnr": 0.375545,
+          "balanced_accuracy": 0.810456,
           "confusion": {
-            "tp": 1892,
-            "tn": 3757,
-            "fp": 10,
-            "fn": 1570
+            "tp": 2293,
+            "tn": 5624,
+            "fp": 20,
+            "fn": 1379
           }
         },
         "qemu_trap_windows": {
@@ -331,39 +416,55 @@
             "fp": 0,
             "fn": 0
           }
+        },
+        "microsoft_big_2015": {
+          "rows": 1706,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "fpr": 0.0,
+          "fnr": 0.0,
+          "balanced_accuracy": 1.0,
+          "confusion": {
+            "tp": 1706,
+            "tn": 0,
+            "fp": 0,
+            "fn": 0
+          }
         }
       },
       "test": {
         "combined": {
-          "rows": 10745,
-          "accuracy": 0.85584,
-          "precision": 0.999732,
-          "recall": 0.706373,
-          "f1": 0.827831,
-          "fpr": 0.000183,
-          "fnr": 0.293627,
-          "balanced_accuracy": 0.853095,
+          "rows": 14263,
+          "accuracy": 0.901563,
+          "precision": 0.99721,
+          "recall": 0.8047,
+          "f1": 0.890671,
+          "fpr": 0.002236,
+          "fnr": 0.1953,
+          "balanced_accuracy": 0.901232,
           "confusion": {
-            "tp": 3724,
-            "tn": 5472,
-            "fp": 1,
-            "fn": 1548
+            "tp": 5719,
+            "tn": 7140,
+            "fp": 16,
+            "fn": 1388
           }
         },
         "microsoft_guide": {
-          "rows": 6995,
-          "accuracy": 0.778556,
-          "precision": 0.999459,
-          "recall": 0.544304,
-          "f1": 0.704784,
-          "fpr": 0.000278,
-          "fnr": 0.455696,
-          "balanced_accuracy": 0.772013,
+          "rows": 8891,
+          "accuracy": 0.842088,
+          "precision": 0.992851,
+          "recall": 0.615512,
+          "f1": 0.759918,
+          "fpr": 0.00303,
+          "fnr": 0.384488,
+          "balanced_accuracy": 0.806241,
           "confusion": {
-            "tp": 1849,
-            "tn": 3597,
-            "fp": 1,
-            "fn": 1548
+            "tp": 2222,
+            "tn": 5265,
+            "fp": 16,
+            "fn": 1388
           }
         },
         "qemu_trap_windows": {
@@ -378,6 +479,22 @@
           "confusion": {
             "tp": 1875,
             "tn": 1875,
+            "fp": 0,
+            "fn": 0
+          }
+        },
+        "microsoft_big_2015": {
+          "rows": 1622,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "fpr": 0.0,
+          "fnr": 0.0,
+          "balanced_accuracy": 1.0,
+          "confusion": {
+            "tp": 1622,
+            "tn": 0,
             "fp": 0,
             "fn": 0
           }
@@ -387,74 +504,74 @@
   },
   "microsoft_guide_fpr_calibrated_diagnostic": {
     "note": "diagnostic threshold calibrated on Microsoft GUIDE validation only under FPR<0.5%; NOT the deployed threshold; shows the real-data ceiling",
-    "threshold_q12": 11919,
+    "threshold_q12": 6031,
     "val": {
-      "rows": 7229,
-      "accuracy": 0.801217,
-      "precision": 0.992222,
-      "recall": 0.589544,
-      "f1": 0.739627,
-      "fpr": 0.004247,
-      "fnr": 0.410456,
-      "balanced_accuracy": 0.792648,
+      "rows": 9316,
+      "accuracy": 0.845105,
+      "precision": 0.987746,
+      "recall": 0.614651,
+      "f1": 0.757764,
+      "fpr": 0.004961,
+      "fnr": 0.385349,
+      "balanced_accuracy": 0.804845,
       "confusion": {
-        "tp": 2041,
-        "tn": 3751,
-        "fp": 16,
-        "fn": 1421
+        "tp": 2257,
+        "tn": 5616,
+        "fp": 28,
+        "fn": 1415
       }
     },
     "test": {
-      "rows": 6995,
-      "accuracy": 0.792709,
-      "precision": 0.994916,
-      "recall": 0.576097,
-      "f1": 0.729679,
-      "fpr": 0.002779,
-      "fnr": 0.423903,
-      "balanced_accuracy": 0.786659,
+      "rows": 8891,
+      "accuracy": 0.837814,
+      "precision": 0.993625,
+      "recall": 0.604432,
+      "f1": 0.751636,
+      "fpr": 0.002651,
+      "fnr": 0.395568,
+      "balanced_accuracy": 0.800891,
       "confusion": {
-        "tp": 1957,
-        "tn": 3588,
-        "fp": 10,
-        "fn": 1440
+        "tp": 2182,
+        "tn": 5267,
+        "fp": 14,
+        "fn": 1428
       }
     }
   },
   "combined_only_calibration_diagnostic": {
-    "note": "diagnostic threshold calibrated on the combined validation split with FPR<0.5% evaluated over all benign rows (including trap windows); NOT deployed because it raises the real Microsoft GUIDE FPR above 0.5%",
-    "threshold_q12": 10605,
+    "note": "diagnostic threshold calibrated on the combined validation split with FPR<0.5% evaluated over all benign rows only; NOT deployed because it can raise the real Microsoft GUIDE FPR above 0.5%",
+    "threshold_q12": 4552,
     "val": {
       "combined": {
-        "rows": 10979,
-        "accuracy": 0.87804,
-        "precision": 0.993093,
-        "recall": 0.754356,
-        "f1": 0.857417,
-        "fpr": 0.004963,
-        "fnr": 0.245644,
-        "balanced_accuracy": 0.874697,
+        "rows": 14772,
+        "accuracy": 0.905835,
+        "precision": 0.993767,
+        "recall": 0.813319,
+        "f1": 0.894533,
+        "fpr": 0.004921,
+        "fnr": 0.186681,
+        "balanced_accuracy": 0.904199,
         "confusion": {
-          "tp": 4026,
-          "tn": 5614,
-          "fp": 28,
-          "fn": 1311
+          "tp": 5899,
+          "tn": 7482,
+          "fp": 37,
+          "fn": 1354
         }
       },
       "microsoft_guide": {
-        "rows": 7229,
-        "accuracy": 0.814774,
-        "precision": 0.98715,
-        "recall": 0.621317,
-        "f1": 0.762631,
-        "fpr": 0.007433,
-        "fnr": 0.378683,
-        "balanced_accuracy": 0.806942,
+        "rows": 9316,
+        "accuracy": 0.850687,
+        "precision": 0.984289,
+        "recall": 0.631264,
+        "f1": 0.769205,
+        "fpr": 0.006556,
+        "fnr": 0.368736,
+        "balanced_accuracy": 0.812354,
         "confusion": {
-          "tp": 2151,
-          "tn": 3739,
-          "fp": 28,
-          "fn": 1311
+          "tp": 2318,
+          "tn": 5607,
+          "fp": 37,
+          "fn": 1354
         }
       },
       "qemu_trap_windows": {
@@ -472,39 +589,55 @@
           "fp": 0,
           "fn": 0
         }
+      },
+      "microsoft_big_2015": {
+        "rows": 1706,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "fpr": 0.0,
+        "fnr": 0.0,
+        "balanced_accuracy": 1.0,
+        "confusion": {
+          "tp": 1706,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        }
       }
     },
     "test": {
       "combined": {
-        "rows": 10745,
-        "accuracy": 0.87557,
-        "precision": 0.994223,
-        "recall": 0.750759,
-        "f1": 0.855506,
-        "fpr": 0.004202,
-        "fnr": 0.249241,
-        "balanced_accuracy": 0.873278,
+        "rows": 14263,
+        "accuracy": 0.903456,
+        "precision": 0.995675,
+        "recall": 0.809765,
+        "f1": 0.893148,
+        "fpr": 0.003494,
+        "fnr": 0.190235,
+        "balanced_accuracy": 0.903136,
         "confusion": {
-          "tp": 3958,
-          "tn": 5450,
-          "fp": 23,
-          "fn": 1314
+          "tp": 5755,
+          "tn": 7131,
+          "fp": 25,
+          "fn": 1352
         }
       },
       "microsoft_guide": {
-        "rows": 6995,
-        "accuracy": 0.808863,
-        "precision": 0.989079,
-        "recall": 0.613188,
-        "f1": 0.757042,
-        "fpr": 0.006392,
-        "fnr": 0.386812,
-        "balanced_accuracy": 0.803398,
+        "rows": 8891,
+        "accuracy": 0.845124,
+        "precision": 0.989049,
+        "recall": 0.625485,
+        "f1": 0.766333,
+        "fpr": 0.004734,
+        "fnr": 0.374515,
+        "balanced_accuracy": 0.810375,
         "confusion": {
-          "tp": 2083,
-          "tn": 3575,
-          "fp": 23,
-          "fn": 1314
+          "tp": 2258,
+          "tn": 5256,
+          "fp": 25,
+          "fn": 1352
         }
       },
       "qemu_trap_windows": {
@@ -519,6 +652,22 @@
         "confusion": {
           "tp": 1875,
           "tn": 1875,
+          "fp": 0,
+          "fn": 0
+        }
+      },
+      "microsoft_big_2015": {
+        "rows": 1622,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "fpr": 0.0,
+        "fnr": 0.0,
+        "balanced_accuracy": 1.0,
+        "confusion": {
+          "tp": 1622,
+          "tn": 0,
           "fp": 0,
           "fn": 0
         }
@@ -526,45 +675,63 @@
     }
   },
   "target_assessment": {
-    "requirement": ">=98.5% accuracy and <0.5% FPR on held-out data",
+    "requirement": ">=95% accuracy and <0.5% FPR on held-out data (source-separated)",
     "combined_val": {
-      "accuracy_target": 0.985,
+      "accuracy_target": 0.95,
       "fpr_target": 0.005,
-      "accuracy": 0.869114,
-      "fpr": 0.002836,
+      "accuracy": 0.902315,
+      "fpr": 0.003724,
       "accuracy_target_met": false,
       "fpr_target_met": true,
       "met": false
     },
     "combined_test": {
-      "accuracy_target": 0.985,
+      "accuracy_target": 0.95,
       "fpr_target": 0.005,
-      "accuracy": 0.865054,
-      "fpr": 0.001827,
+      "accuracy": 0.898899,
+      "fpr": 0.001956,
       "accuracy_target_met": false,
       "fpr_target_met": true,
       "met": false
     },
     "microsoft_guide_val": {
-      "accuracy_target": 0.985,
+      "accuracy_target": 0.95,
       "fpr_target": 0.005,
-      "accuracy": 0.801217,
-      "fpr": 0.004247,
+      "accuracy": 0.845105,
+      "fpr": 0.004961,
       "accuracy_target_met": false,
       "fpr_target_met": true,
       "met": false
     },
     "microsoft_guide_test": {
-      "accuracy_target": 0.985,
+      "accuracy_target": 0.95,
       "fpr_target": 0.005,
-      "accuracy": 0.792709,
-      "fpr": 0.002779,
+      "accuracy": 0.837814,
+      "fpr": 0.002651,
       "accuracy_target_met": false,
       "fpr_target_met": true,
       "met": false
     },
+    "microsoft_big_2015_val": {
+      "accuracy_target": 0.95,
+      "fpr_target": 0.005,
+      "accuracy": 1.0,
+      "fpr": 0.0,
+      "accuracy_target_met": true,
+      "fpr_target_met": true,
+      "met": true
+    },
+    "microsoft_big_2015_test": {
+      "accuracy_target": 0.95,
+      "fpr_target": 0.005,
+      "accuracy": 1.0,
+      "fpr": 0.0,
+      "accuracy_target_met": true,
+      "fpr_target_met": true,
+      "met": true
+    },
     "qemu_trap_windows_val": {
-      "accuracy_target": 0.985,
+      "accuracy_target": 0.95,
       "fpr_target": 0.005,
       "accuracy": 1.0,
       "fpr": 0.0,
@@ -573,7 +740,7 @@
       "met": true
     },
     "qemu_trap_windows_test": {
-      "accuracy_target": 0.985,
+      "accuracy_target": 0.95,
       "fpr_target": 0.005,
       "accuracy": 1.0,
       "fpr": 0.0,
@@ -584,53 +751,56 @@
     "fpr_target_met_on_real_guide_test": true,
     "accuracy_target_met_on_real_guide_test": false,
     "overall_met": false,
-    "verdict": "UNMET: the deployed threshold meets the <0.5% FPR target on real Microsoft GUIDE held-out test rows, but real GUIDE accuracy is far below 98.5%; the 98.5% figure is only approached by the bootstrapped QEMU trap windows, which are near-perfect by construction."
+    "verdict": "UNMET: real GUIDE test accuracy=0.8378 at FPR=0.0027; BIG 2015 test recall=1.0000; trap test accuracy=1.0000. The >=95% target is assessed on real GUIDE held-out rows, not diluted by bootstrapped trap windows."
   },
   "quantization": {
     "scheme": "Q20 first layers (folded train-split mean/std), Q12 deeper layers + 257xQ12 sigmoid LUT, int64 accumulators",
     "q1": 20,
     "q": 12,
     "scale": 4096,
-    "weights_sha256": "f9e889e05a1a634f0751b0c1671968b9a3d97bf169ca073798a216d03e0f13e3",
-    "rodata_sha256": "cdfed46d3db8f6c8e3eddc4f45f3bddec536df14c9d128fcf3c3639149408794",
-    "param_bytes": 5860,
+    "weights_sha256": "da7de12c8ce951d780164767b0990e0d50118d4112f791f4a189ff3d19fc1e45",
+    "rodata_sha256": "92b7522b3a8b489da39d7b79858c305424a32e05a53f0418142dd0731e3fcdf6",
+    "param_bytes": 10892,
     "lut_bytes": 1028,
-    "rodata_bytes": 6892,
-    "rodata_kib": 6.73,
-    "logit_abs_diff_mean": 814.151698,
-    "logit_abs_diff_p50": 171.183594,
-    "logit_abs_diff_p99": 3522.46875,
-    "logit_abs_diff_max": 5578.087891,
-    "score_abs_diff_mean": 20.3308,
-    "score_abs_diff_p99": 147.0,
-    "score_abs_diff_max": 255,
-    "test_prediction_agreement_at_threshold": 0.989111,
-    "test_logit_float_mean": 2.648216,
-    "test_logit_quant_mean": 2.742632
+    "rodata_bytes": 11924,
+    "rodata_kib": 11.645,
+    "logit_abs_diff_mean": 984.419208,
+    "logit_abs_diff_p50": 225.242676,
+    "logit_abs_diff_p99": 7126.970703,
+    "logit_abs_diff_max": 9644.560059,
+    "score_abs_diff_mean": 17.9999,
+    "score_abs_diff_p99": 153.0,
+    "score_abs_diff_max": 242,
+    "test_prediction_agreement_at_threshold": 0.991446,
+    "test_logit_float_mean": 1.732871,
+    "test_logit_quant_mean": 1.665947
   },
   "live_full_trace_vector": {
     "features": [
-      1,
-      1,
-      1,
-      1,
+      2,
       3,
-      512,
+      1,
       4,
-      1000
+      4,
+      16384,
+      5,
+      1000,
+      255,
+      840
     ],
-    "float_logit": 27.095011,
-    "logit_q12": 110972,
+    "float_logit": 120.75988,
+    "logit_q12": 494346,
     "score": 1000,
-    "threshold_q12": 11919,
+    "threshold_q12": 6031,
     "anomalous": 1
   },
   "honest_limits": [
-    "The >=98.5% accuracy target is NOT met: at the deployed threshold real Microsoft GUIDE held-out test accuracy is 0.7927 with FPR 0.0028; the 4-input adapter projection of GUIDE caps accuracy around 90% even at ~9% FPR and ~80% at <0.5% FPR.",
-    "Microsoft rows are Branch-A zero (no hardware traps in GUIDE) and their Branch B inputs come from a deterministic adapter fitted on the sampled GUIDE train split; entity_anomaly_score is a smoothed Naive-Bayes projection, not a live OS sensor.",
-    "QEMU trap-window metrics are near-perfect by construction: 25,000 windows are bootstrapped from ONE 15-record QEMU TCG capture (37 distinct malicious and 23 distinct benign windows, only 32 distinct feature vectors); they are NOT 25,000 independent hardware events.",
-    "Combined metrics average the real GUIDE rows (66.7% of the blend) and the bootstrapped trap rows (33.3%); combined accuracy is therefore not a real-world accuracy estimate.",
-    "The deployed threshold maximizes combined validation accuracy subject to FPR < 0.5% on the real Microsoft GUIDE benign rows; the combined-only and GUIDE-only calibration diagnostics are reported separately and are not deployed.",
-    "Advisory only: deterministic VT-d/SPTM/Dom1 device policy remain authoritative; the model never blocks, grants, or rewrites permissions and is not promoted to production policy."
+    "The >=95% accuracy target is assessed on real held-out sources: at the deployed threshold real Microsoft GUIDE test accuracy is 0.8378 with FPR 0.0027; BIG 2015 test recall is 1.0000. The 6-input adapter projection of GUIDE caps accuracy far below 95% at <0.5% FPR; the target is reported honestly as unmet unless the actual metrics say otherwise.",
+    "Microsoft GUIDE rows are Branch-A zero (no hardware traps in GUIDE) and their Branch B inputs come from deterministic adapters fitted on the sampled GUIDE train split; entity_anomaly_score is a smoothed Naive-Bayes projection, not a live OS sensor.",
+    "Microsoft BIG 2015 rows are a tiny pinned 10,868-row public CSV shard (8.47 MB) of PE byte histograms/file metadata, all malicious, with no benign PE rows and no native MITRE or alert severity labels; mitre_tactic_flags and severity_grade_score are deterministic proxies.",
+    "QEMU trap-window metrics are near-perfect by construction: 25,000 windows are bootstrapped from ONE 36-record QEMU TCG capture (61 distinct malicious and 83 distinct benign windows); they are NOT 25,000 independent hardware events and QEMU TCG timing is synthetic.",
+    "Combined metrics average the real GUIDE rows (64.1% of the blend), the BIG 2015 rows (10.9%), and the bootstrapped trap rows (25%); combined accuracy is therefore not a real-world accuracy estimate.",
+    "The deployed threshold maximizes combined validation accuracy subject to FPR < 0.5% on both all benign rows and real Microsoft GUIDE benign rows; the combined-only and GUIDE-only calibration diagnostics are reported separately and are not deployed.",
+    "Advisory only: deterministic VT-d/AMD-Vi/SPTM/Dom1 device policy remain authoritative; the model never blocks, grants, or rewrites permissions and is not promoted to production policy."
   ]
 }

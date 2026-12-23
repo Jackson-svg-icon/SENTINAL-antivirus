@@ -28,6 +28,12 @@
                                       QEMU TCG reports 0x10 for both),
                                       gpa = CR number decoded from ModRM.reg,
                                       aux = attempted value (exit_info_1) */
+#define RING_TYPE_CTRR_AUDIT    8u /* CTRR update-engine audit record:
+                                      gpa = component (0 Core / 1 Dom1),
+                                      reason = audit op (1 unlock, 2 verify_ok,
+                                      3 verify_fail, 4 timeout_relock, 5 lock),
+                                      aux = argument (version / timeout).
+                                      Untimed; never counted as AI trap features. */
 
 struct trap_record {
     uint32_t type;        /* RING_TYPE_* */

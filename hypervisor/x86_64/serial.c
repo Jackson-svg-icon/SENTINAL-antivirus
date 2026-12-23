@@ -1,4 +1,5 @@
 #include "serial.h"
+#include "fb.h"
 
 #define COM1 0x3F8
 static inline void outb(uint16_t port, uint8_t v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(port)); }
@@ -16,6 +17,7 @@ void serial_putc(char c){
     if (c=='\n') serial_putc('\r');
     while(!(inb(COM1+5) & 0x20)) {}
     outb(COM1+0, (uint8_t)c);
+    fb_putc(c);
 }
 void serial_puts(const char *s){ while(*s) serial_putc(*s++); }
 void serial_print_hex(const char *label, uint64_t v){

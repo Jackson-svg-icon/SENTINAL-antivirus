@@ -44,6 +44,8 @@ __attribute__((section(".guest2.text"), noinline))
 void watchdog_ai_finalize_features(struct watchdog_features *f)
 {
     f->alert_burst_rate_us = watchdog_ai_bucket_burst_us(f->alert_burst_rate_us);
+
+    /* Entity anomaly score: 0..1000 deterministic projection of trap counters. */
     uint64_t s = 100ULL * (uint64_t)f->npf_read_faults
                + 100ULL * (uint64_t)f->npf_write_faults
                + 150ULL * (uint64_t)f->lstar_msr_writes
@@ -51,6 +53,28 @@ void watchdog_ai_finalize_features(struct watchdog_features *f)
                + 25ULL  * (uint64_t)f->device_class_mismatch
                + 100ULL * (uint64_t)f->tamper_flag_count;
     f->entity_anomaly_score = (uint32_t)(s > 1000ULL ? 1000ULL : s);
+
+    /* MITRE-style tactic proxy bits 0..7 from the same live counters. */
+    uint32_t m = 0;
+    if (f->npf_read_faults > 0)       m |= 1u << 0;
+    if (f->npf_write_faults > 0)      m |= 1u << 1;
+    if (f->lstar_msr_writes > 0)      m |= 1u << 2;
+    if (f->dma_faults > 0)            m |= 1u << 3;
+    if (f->device_class_mismatch > 0) m |= 1u << 4;
+    if (f->alert_burst_rate_us > 0)   m |= 1u << 5;
+    if (f->tamper_flag_count > 0)     m |= 1u << 6;
+    if (f->tamper_flag_count >= 2)    m |= 1u << 7;
+    f->mitre_tactic_flags = m;
+
+    /* Severity/grade proxy: weighted counter sum, burst bonus, clamped 0..1000. */
+    uint64_t g = 20ULL * (uint64_t)f->npf_read_faults
+               + 40ULL * (uint64_t)f->npf_write_faults
+               + 50ULL * (uint64_t)f->lstar_msr_writes
+               + 80ULL * (uint64_t)f->dma_faults
+               + 10ULL * (uint64_t)f->device_class_mismatch
+               + 50ULL * (uint64_t)f->tamper_flag_count
+               + (f->alert_burst_rate_us > 0 ? 20ULL : 0ULL);
+    f->severity_grade_score = (uint32_t)(g > 1000ULL ? 1000ULL : g);
 }
 
 __attribute__((section(".guest2.text"), noinline))
@@ -67,8 +91,10 @@ int32_t watchdog_ai_logit_q12(const struct watchdog_features *f)
     xb[1] = (int64_t)f->alert_burst_rate_us;
     xb[2] = (int64_t)f->tamper_flag_count;
     xb[3] = (int64_t)f->entity_anomaly_score;
+    xb[4] = (int64_t)f->mitre_tactic_flags;
+    xb[5] = (int64_t)f->severity_grade_score;
 
-    /* Branch A — hardware trap expert */
+    /* Branch A — hardware trap expert: 4 -> 28 -> 18 */
     int64_t ha1[WATCHDOG_AI_BRANCH_A_HIDDEN];
     for (int j = 0; j < WATCHDOG_AI_BRANCH_A_HIDDEN; j++) {
         int64_t acc = (int64_t)watchdog_ai_a1_b_q20[j];
@@ -84,7 +110,7 @@ int32_t watchdog_ai_logit_q12(const struct watchdog_features *f)
         ha2[k] = ai_linear_q12(acc, (int64_t)watchdog_ai_a2_b_q12[k], 1);
     }
 
-    /* Branch B — OS & Microsoft telemetry expert */
+    /* Branch B — OS & Microsoft telemetry expert: 6 -> 40 -> 20 */
     int64_t hb1[WATCHDOG_AI_BRANCH_B_HIDDEN];
     for (int j = 0; j < WATCHDOG_AI_BRANCH_B_HIDDEN; j++) {
         int64_t acc = (int64_t)watchdog_ai_b1_b_q20[j];
@@ -100,7 +126,7 @@ int32_t watchdog_ai_logit_q12(const struct watchdog_features *f)
         hb2[k] = ai_linear_q12(acc, (int64_t)watchdog_ai_b2_b_q12[k], 1);
     }
 
-    /* Fusion head: concat(Branch A, Branch B) -> 20 -> ReLU -> 1 logit */
+    /* Fusion head: concat(Branch A, Branch B) = 38 -> 24 -> ReLU -> 1 logit */
     int64_t hf[WATCHDOG_AI_FUSION_IN];
     for (int i = 0; i < WATCHDOG_AI_BRANCH_A_OUT; i++) hf[i] = ha2[i];
     for (int i = 0; i < WATCHDOG_AI_BRANCH_B_OUT; i++)

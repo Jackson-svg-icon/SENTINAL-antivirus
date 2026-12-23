@@ -4,9 +4,11 @@
 #include "vmx.h"
 #include "svm.h"
 #include "vtd.h"
+#include "amdvi.h"
 #include "guestmem.h"
 #include "../common/sptm.h"
 #include "../common/ringbuf.h"
+#include "../common/ctrr.h"
 
 /* AMD SVM path (Ring -1 via VMRUN/NPT), parallel to the Intel VMX path in main.c.
  * Entry: kmain vendor dispatch (AuthenticAMD + CPUID.80000001:ECX.SVM).
@@ -90,6 +92,8 @@ static void build_npt(void)
             uint64_t phys=((uint64_t)blk<<21)+((uint64_t)i<<12);
             if (phys>=0x100000ULL && phys<0x800000ULL) pt[i]=0;                 /* HV hidden */
             else if (phys>=0x800000ULL && phys<0x810000ULL) pt[i]=npt_page(phys,0,0); /* R+X payload */
+            else if (phys>=DOM0_KERNEL_RX_GPA && phys<DOM0_KERNEL_RX_END_GPA)
+                pt[i]=npt_page(phys,0,0);                                       /* guest AV .text R+X */
             else if (phys>=GUEST_PML4_GPA && phys<GUEST_PT_END_GPA)
                 pt[i]=npt_pt_ro(phys);                                          /* guest PT R-only NX A|D */
             else if (is_dom1_private_gpa(phys)) pt[i]=0;                        /* Dom1 private hidden */
@@ -319,6 +323,7 @@ int svm_dispatch(uint64_t guest_rcx)
     uint64_t guest_rax = active_vmcb->save.rax; /* guest RAX saved in VMCB */
     uint64_t code = c->exit_code;
     if (vtd_present()) { vtd_poll_faults(); vtd_tick(); } /* FRCD decode+revoke+block; grant TTL expiry */
+    if (amdvi_present()) { amdvi_poll_faults(); amdvi_tick(); } /* Event Log IOPF decode+revoke+block; TTL expiry */
 
     if (code == SVM_EXITCODE_VMMCALL) {
         if (current_domain == 2) { /* 32-bit paging-off PT-write probe guest */
@@ -336,10 +341,18 @@ int svm_dispatch(uint64_t guest_rcx)
         if (guest_rax == 0xDEADULL) {
             serial_puts("[GUEST] payload signalled end\n");
             if (current_domain == 1) {
-                int applied = vtd_apply_verdicts(&trap_ring);
-                serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
-                serial_puts("\n");
-                vtd_verify_expiry();
+                if (vtd_present()) {
+                    int applied = vtd_apply_verdicts(&trap_ring);
+                    serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)applied);
+                    serial_puts("\n");
+                    vtd_verify_expiry();
+                }
+                if (amdvi_present()) {
+                    int aapplied = amdvi_apply_verdicts(&trap_ring);
+                    serial_print_hex("[IOMMU] verdicts applied=", (uint64_t)aapplied);
+                    serial_puts("\n");
+                    amdvi_verify_expiry();
+                }
                 dom1_done = 1;
             }
             return 1;
@@ -434,7 +447,10 @@ int svm_dispatch(uint64_t guest_rcx)
             return 0;
         }
         if (is_write && st == SPTM_GUEST_CODE) {
-            serial_puts("[PASS] NPF write violation trapped (R+X code locked)\n");
+            if (gpa >= DOM0_KERNEL_RX_GPA && gpa < DOM0_KERNEL_RX_END_GPA)
+                serial_puts("[PASS] NPF write violation trapped (guest AV .text DOM0_KERNEL_RX R+X locked)\n");
+            else
+                serial_puts("[PASS] NPF write violation trapped (R+X code locked)\n");
             serial_print_hex("  gpa=", gpa); serial_puts("\n");
             svm_advance_rip(0);
             return 0;
@@ -513,6 +529,12 @@ void svm_main(uint64_t cr0_adj, uint64_t cr4_adj)
         serial_puts("       (TCG page walker probes PTEs with write access; R-only NPT PT trap\n");
         serial_puts("        is verified live by the paging-off probe guest after Dom0)\n");
     }
+
+    if (ctrr_init() != 0) {
+        serial_puts("[FAIL] CTRR init (SVM)\n");
+        hang_forever();
+    }
+    (void)ctrr_selftest();
 
     hv_probe_pci_devices();
 

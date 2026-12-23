@@ -6,11 +6,11 @@ CC      ?= gcc
 LD      := ld
 CFLAGS  := -ffreestanding -nostdlib -nostartfiles -m64 -mno-red-zone -mno-sse -mno-mmx -mno-avx \
            -fno-builtin -fno-stack-protector -fno-pie -fno-asynchronous-unwind-tables \
-           -fno-unwind-tables -fno-jump-tables -Wall -Wextra -O2 -I../common
+           -fno-unwind-tables -fno-jump-tables -Wall -Wextra -O2 -I. -I../common
 LDFLAGS := -T linker.ld -nostdlib -static --no-relax
 AI_OBJ  := ../watchdog/ai/watchdog_ai.o
-OBJS    := boot.o main.o serial.o vmx.o guest.o guest2.o vtd.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o $(AI_OBJ)
-OBJS_SVM := boot.o main.o serial.o vmx.o guest_svm.o guest2_svm.o vtd.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o $(AI_OBJ)
+OBJS    := boot.o main.o serial.o fb.o vmx.o guest.o guest2.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o ctrr_crypto.o ctrr.o $(AI_OBJ)
+OBJS_SVM := boot.o main.o serial.o fb.o vmx.o guest_svm.o guest2_svm.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o ctrr_crypto.o ctrr.o $(AI_OBJ)
 VPATH   := ../common
 QEMU_BIN ?= qemu-system-x86_64
 QEMU_LDIR ?= $(HOME)/qemu-root/usr/share/qemu
@@ -19,12 +19,20 @@ TIMEOUT ?= 8
 
 all: kernel.elf sentinel.iso
 
-kernel.elf: $(OBJS)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+CTRR_LINK = sh tools/link_with_ctrr.sh "$(CC)" "$(CFLAGS)" "$(LD)" "$(LDFLAGS)" $@ ../common/ctrr.c ctrr.o ctrr_policy_gen.h tools/gen_ctrr_policy.py
+
+kernel.elf: $(OBJS) ctrr_policy_gen.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
+	$(CTRR_LINK) $(OBJS)
 
 # AMD SVM variant (guest payloads use VMMCALL): boots via PVH on q35 under TCG.
-kernel_svm.elf: $(OBJS_SVM)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS_SVM)
+kernel_svm.elf: $(OBJS_SVM) ctrr_policy_gen.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
+	$(CTRR_LINK) $(OBJS_SVM)
+
+ctrr.o: ../common/ctrr.c ../common/ctrr.h ../common/ctrr_fixtures.h ../common/ctrr_crypto.h ../common/sptm.h ctrr_policy_gen.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(AI_OBJ): ../watchdog/ai/watchdog_ai.c ../watchdog/ai/watchdog_ai.h ../watchdog/ai/watchdog_weights.h
+	$(CC) $(CFLAGS) -c $< -o $@
 
 
 
@@ -85,7 +93,48 @@ run-svm-efi: svm-efi.iso
 	  -device edu \
 	  -cdrom svm-efi.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
 
-clean:
-	rm -rf iso iso-efi *.o kernel.elf kernel_svm.elf sentinel.iso sentinel-efi.iso svm-efi.iso $(AI_OBJ)
+# AMD SVM + AMD-Vi / IOMMU gatekeeper under OVMF firmware (GRUB-EFI ISO, TCG).
+# QEMU's amd-iommu model only applies page-table translation when dma-remap=on
+# (default dma-remap=off leaves every device in passthrough).
+run-svm-amdvi: svm-efi.iso
+	cp $(OVMF_VARS) /tmp/sentinel-ovmf-vars.fd
+	LD_LIBRARY_PATH=$(HOME)/qemu-root/usr/lib/x86_64-linux-gnu:$(HOME)/qemu-root/lib/x86_64-linux-gnu \
+	timeout $(TIMEOUT_EFI) $(QEMU_BIN) -L $(QEMU_LDIR) -machine q35,kernel-irqchip=split -m 512 -accel tcg -cpu EPYC,+svm \
+	  -drive if=pflash,format=raw,unit=0,file=$(OVMF_CODE),readonly=on \
+	  -drive if=pflash,format=raw,unit=1,file=/tmp/sentinel-ovmf-vars.fd \
+	  -device amd-iommu,dma-remap=on \
+	  -device edu \
+	  -cdrom svm-efi.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
 
-.PHONY: all run run-svm-tcg run-svm-efi clean
+GRUB_MKSTANDALONE ?= grub-mkstandalone
+GRUB_USB_MODULES := part_gpt part_msdos fat normal boot configfile echo test search search_fs_file search_label all_video efi_gop video_bochs video_cirrus serial multiboot2
+USB_BUILD := build-usb
+USB_ESP   := $(USB_BUILD)/esp.img
+USB_IMG   := ../../dist/sentinel-amd-usb.img
+
+# Bootable real-hardware UEFI USB image: GPT + FAT32 ESP containing GRUB2
+# BOOTX64.EFI (standalone, embedded grub-usb.cfg) + kernel_svm.elf. The kernel
+# mirrors all console output to the GOP/VGA framebuffer and COM1.
+usb-image: kernel_svm.elf grub-usb.cfg tools/mkusbimg.py
+	rm -rf $(USB_BUILD)
+	mkdir -p $(USB_BUILD)/root/EFI/BOOT $(USB_BUILD)/root/boot/grub
+	LD_LIBRARY_PATH=$(HOME)/qemu-root/usr/lib/x86_64-linux-gnu:$(HOME)/qemu-root/lib/x86_64-linux-gnu \
+	$(GRUB_MKSTANDALONE) -d $(GRUB_EFI_DIR) -O x86_64-efi \
+	  --modules="$(GRUB_USB_MODULES)" --locales="" --themes="" --fonts="" \
+	  -o $(USB_BUILD)/root/EFI/BOOT/BOOTX64.EFI "boot/grub/grub.cfg=grub-usb.cfg"
+	cp kernel_svm.elf $(USB_BUILD)/root/boot/kernel_svm.elf
+	cp grub-usb.cfg $(USB_BUILD)/root/boot/grub/grub.cfg
+	dd if=/dev/zero of=$(USB_ESP) bs=1M count=33 status=none
+	mformat -i $(USB_ESP) -F -v SENTINEL ::
+	mmd -i $(USB_ESP) ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub
+	mcopy -i $(USB_ESP) $(USB_BUILD)/root/EFI/BOOT/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $(USB_ESP) $(USB_BUILD)/root/boot/kernel_svm.elf ::/boot/kernel_svm.elf
+	mcopy -i $(USB_ESP) $(USB_BUILD)/root/boot/grub/grub.cfg ::/boot/grub/grub.cfg
+	mkdir -p ../../dist
+	python3 tools/mkusbimg.py $(USB_ESP) $(USB_IMG) 35
+	@ls -l $(USB_IMG)
+
+clean:
+	rm -rf iso iso-efi $(USB_BUILD) *.o kernel.elf kernel_svm.elf sentinel.iso sentinel-efi.iso svm-efi.iso ../../dist/sentinel-amd-usb.img $(AI_OBJ)
+
+.PHONY: all run run-svm-tcg run-svm-efi run-svm-amdvi usb-image clean
