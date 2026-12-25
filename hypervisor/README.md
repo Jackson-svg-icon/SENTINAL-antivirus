@@ -57,6 +57,21 @@ claim, no SMMUv3/DART/SPTM hardware claim, no VBS/HVCI-protected Windows guest
 or EDR drop-in claim). Full transcripts and limits: `README-x86.md` and
 `README-HARDWARE.md`.
 
+### Adversarial dynamic test (synthetic, QEMU TCG only)
+
+`make -C x86_64 run-svm-adversary` (**68 PASS / 0 FAIL**, 40 ring records,
+`TRACE_END count=0x28`) links a synthetic fake-signed-driver Dom0 payload that
+attempts privilege escalation, one guest-PT remap + real QEMU `edu` device-DMA
+programming, and a hidden HV-RAM read; `make -C x86_64 run-svm-benign` (**53 PASS
+/ 0 FAIL**, 27 records) runs the identical hypervisor objects with a
+non-escalating payload. The four extra Dom0-driven AMD-Vi IOPF faults are
+caught/revoked, e1000/edu/SMBus are quarantined by the pre-existing class policy,
+and the AI score saturates at `anomalous=1` for baseline, adversarial and benign
+alike (feature counts/logits differ; AI advisory-only). This is not a real
+Windows guest, driver loader or signature engine (no signature verifier exists
+or is faked). Commands, evidence, TCG PT-relaxation dependency and limits:
+[`README-ADVERSARIAL.md`](README-ADVERSARIAL.md).
+
 ### ARM64 verified serial output (QEMU TCG, this repo's dev run)
 
 Re-verified 2026-12-25 from a clean rebuild (`make -C hypervisor/arm64 clean` then
@@ -132,6 +147,8 @@ make -C x86_64 kernel_svm.elf
 make -C x86_64 run-svm-tcg    # q35 + intel-iommu, -accel tcg -cpu EPYC,+svm (PVH: no firmware → VT-d/AMD-Vi off) → 43 PASS
 make -C x86_64 run-svm-efi    # OVMF + GRUB-EFI ISO, TCG: VT-d enabled + IOMMU gatekeeper → 60 PASS
 make -C x86_64 run-svm-amdvi  # OVMF + GRUB-EFI ISO, TCG + amd-iommu,dma-remap=on + edu → 63 PASS
+make -C x86_64 run-svm-adversary  # OVMF + AMD-Vi + edu + explicit e1000; synthetic adversarial Dom0 → 68 PASS
+make -C x86_64 run-svm-benign     # same hypervisor objects, benign Dom0 contrast payload → 53 PASS
 make -C x86_64 usb-image      # → ../dist/sentinel-amd-usb.img (GPT/FAT32 UEFI USB image, 35 MiB; boot check 64 PASS)
 ```
 QEMU reproduction of the verified 64-PASS USB image run, flashing, BIOS/UEFI
@@ -159,6 +176,7 @@ and use the system binaries (`QEMU_BIN=`, `GRUB_MKRESCUE=` overrides exist).
 hypervisor/
   README-HARDWARE.md   bootable UEFI USB image: build, flashing, BIOS settings, capture, limits
   README-x86.md        x86_64 bring-up notes, transcripts, CTRR/synthetic guest-code/IOMMU/AI/SPTM v3 details
+  README-ADVERSARIAL.md adversarial dynamic test: synthetic fake-signed-driver/DMA payload, benign contrast, evidence, limits
   common/ringbuf.h     raw trap ring + Dom1 verdict area (VMX-root/EL2 -> Dom1), zero JSON/FS
   common/sptm.c/.h     SPTM v3 ownership/generation/reclaim engine + composed guest-PT/NPT/EPT validator
   common/ctrr.c/.h     CTRR update engine (fixed .rodata policy, A/B slots, window, manifest, audit)

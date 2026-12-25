@@ -16,14 +16,17 @@ QEMU TCG emulation only (no real-silicon validation).
 | x86_64 AMD SVM, PVH `-kernel`, no firmware | `make -C x86_64 run-svm-tcg` | **43 PASS / 0 FAIL**, 30 ring records (`TRACE_END count=0x1e`); no ACPI RSDP so VT-d/AMD-Vi skipped |
 | x86_64 AMD SVM, OVMF + GRUB-EFI ISO, Intel VT-d (`-device intel-iommu,intremap=on -device edu`) | `make -C x86_64 run-svm-efi` | **60 PASS / 0 FAIL**, 32 ring records (`TRACE_END count=0x20`); VT-d gatekeeper 7 endpoints (4 allow / 3 quarantine), 4/4 grant expiry |
 | x86_64 AMD SVM, OVMF + GRUB-EFI ISO, AMD-Vi (`-device amd-iommu,dma-remap=on -device edu`) | `make -C x86_64 run-svm-amdvi` | **63 PASS / 0 FAIL**, 35 ring records (`TRACE_END count=0x23`); AMD-Vi gatekeeper 7 endpoints (4 allow / 3 quarantine), 4/4 grant expiry |
+| x86_64 AMD SVM, OVMF + AMD-Vi + `edu` + explicit `e1000`, synthetic adversarial Dom0 (`guest_adv_svm.S`) | `make -C x86_64 run-svm-adversary` | **68 PASS / 0 FAIL**, 40 ring records (`TRACE_END count=0x28`); 4 new Dom0-driven AMD-Vi IOPF faults (`dma_f=8`), 7 endpoints (4 allow / 3 quarantine), 4/4 expiry; AI saturates `anomalous=1` (`logit_q12=0x9c4a5`) |
+| x86_64 AMD SVM, same hypervisor objects + benign contrast Dom0 (`guest_benign_svm.S`) | `make -C x86_64 run-svm-benign` | **53 PASS / 0 FAIL**, 27 ring records (`TRACE_END count=0x1b`); MILESTONE3 only, boot-selftest DMA faults only (`dma_f=4`); AI saturates `anomalous=1` (`logit_q12=0x400e5`) |
 | x86_64 AMD SVM, bootable UEFI USB image (OVMF 4M + GRUB2 standalone + `-device qemu-xhci` + `usb-storage` + `-device amd-iommu,dma-remap=on -device edu`) | `make -C x86_64 usb-image`, then `README-HARDWARE.md` §6 | **64 PASS / 0 FAIL**, 36 ring records (`TRACE_END count=0x24`); AMD-Vi enabled, 8 endpoints (4 allow / 4 quarantine), 4/4 grant expiry verified |
 | ARM64 EL2, QEMU `virt` | `make -C arm64 run` | **51 PASS / 0 FAIL**, 31 Dom1 records (14 CTRR audit type 8, 1 HVC type 3, 4 stage-2 faults type 1, 4 accepted HVC #1 requests type 9, 8 denied requests type 10); Stage-2 guard domains + validator + HVC #1 request monitor |
 | Host SPTM unit tests | `make -C tests test` (from `hypervisor/`; `make -C hypervisor/tests test` from repo root) | **76 passed, 0 failed** (76 total) |
 
 Sections below: Intel VMX nested-block on the dev PC · AMD SVM path · CTRR update
 engine (Part 1) · synthetic guest-code `.text` trap region (Part 2) · Dom1 Watchdog AI (Part 3) ·
-IOMMU gatekeeper (VT-d + AMD-Vi) · SPTM v3 ownership engine · USB UEFI image · TCB
-LoC framing · TCG check · VT-d ACPI details · boot path note · ARM64 notes.
+IOMMU gatekeeper (VT-d + AMD-Vi) · adversarial dynamic test · SPTM v3 ownership
+engine · USB UEFI image · TCB LoC framing · TCG check · VT-d ACPI details · boot
+path note · ARM64 notes.
 
 ```
 [PASS] self-protection: CR0.WP=1, EFER.NXE=1, hypervisor text pages RO in host tables
@@ -812,6 +815,32 @@ image (`usb-image`; re-verified 2026-12-25: 64 PASS / 0 FAIL, 36 ring records) a
   `0x4000000` with explicit page grants, no interrupt remapping, verified only
   against QEMU TCG's `amd-iommu` model. Real-silicon AMD-Vi is unverified here.
 
+### Adversarial dynamic test (synthetic; QEMU TCG only)
+
+`make run-svm-adversary` links a separate kernel (`kernel_svm_adv.elf`,
+`-DSENTINEL_ADVERSARY -DCTRR_POLICY_ADV`, verified against
+`ctrr_policy_gen_adv.h`) whose Dom0 payload (`guest_adv_svm.S`) presents a static
+fake-signed driver bundle (no PE/Authenticode parser or verifier exists in the
+hypervisor or guest), attempts LSTAR/EFER/CR0/CR4/VMMCALL escalation,
+code/AV-`.text` writes and AI-private/HV reads, rewrites one guest PTE to map
+QEMU `edu` BAR0 (`0x81000000`) and programs a DMA (`src=0x0DEAD000`,
+`dst=0x40000`, `cnt=16`) through MMIO, waiting on the q35 ACPI PM timer
+(`0x608`) before a second VMMCALL. Observed: **68 PASS / 0 FAIL**, 40 ring
+records (`TRACE_END count=0x28`), four new Dom0-driven AMD-Vi IOPF faults
+(ring seq `0x22..0x25`, each `devid=0x18 code=0x2 info=0x2009 iova=0x0 read` →
+`revoked+blocked bdf=0x18 domid=0x102 pci_cmd=0x0`), `dma_f=8`; Dom1 gatekeeper
+7 endpoints (4 allow / 3 quarantine: edu `0x18`, explicit e1000 `0x20`, SMBus
+`0xfb`). `make run-svm-benign` (`guest_benign_svm.S`, identical hypervisor
+objects) is **53 PASS / 0 FAIL**, 27 records (`count=0x1b`), `dma_f=4`
+(boot selftest only), and reaches MILESTONE3 only. Both print `score=1000/1000
+... anomalous=1` — the AI saturates, so the deterministic traps/verdicts are the
+evidence, not the AI bit. Limitations: TCG guest-PT relaxation is required for
+the PTE rewrite (strict R-only NPT is verified only by the paging-off probe);
+no signature engine, no NIC driver/packet-level exfiltration test; e1000/edu/
+SMBus quarantine is the pre-existing generic class policy and occurs in the
+benign run too. Full transcript excerpts, commands, gaps and the note on why a
+real Windows guest cannot boot on this harness: [`README-ADVERSARIAL.md`](README-ADVERSARIAL.md).
+
 ## SPTM v3 — page ownership, generations, safe reclamation + 4K guest page tables (verified in QEMU TCG)
 
 SPTM v3 (`common/sptm.{c,h}`, `x86_64/guestmem.h`, `x86_64/main.c`, `x86_64/svm.c`)
@@ -962,6 +991,8 @@ The fix is explicit and TCG-only:
 | USB image (OVMF + AMD-Vi + `edu`) | **36** (`TRACE_END count=0x24`) | 14 CTRR audit (type 8, untimed), 8 device probes (type 4), 4 AMD-Vi DMA faults (type 5: seq `0x17` untimed + 3 timed), 1 VMMCALL (type 3), 2 MSR traps (type 2: LSTAR, EFER), 2 CR traps (type 7: CR0, CR4), 5 NPF (type 1: `0x800000`, `0x8b0000`, `0x870000`, `0x100000`, `0x832000`) |
 | VT-d EFI ISO (`run-svm-efi`) | **32** (`TRACE_END count=0x20`) | 14 CTRR audit (type 8, untimed), 7 device probes (type 4), 1 VT-d DMA fault (type 5: seq `0x16` untimed, `gpa=0xdead000`), 1 VMMCALL, 2 MSR traps, 2 CR traps, 5 NPF (same GPAs; probe `0x832000` untimed) |
 | AMD-Vi EFI ISO (`run-svm-amdvi`) | **35** (`TRACE_END count=0x23`) | 14 CTRR audit (type 8, untimed), 7 device probes (type 4), 4 AMD-Vi DMA faults (type 5: seq `0x16` untimed + 3 timed), 1 VMMCALL, 2 MSR traps, 2 CR traps, 5 NPF (same GPAs; probe `0x832000` untimed) |
+| Adversarial EFI ISO (`run-svm-adversary`) | **40** (`TRACE_END count=0x28`) | 14 CTRR audit (type 8, untimed), 7 device probes (type 4), 8 AMD-Vi DMA faults (type 5: 4 boot selftest seq `0x16..0x19` + 4 Dom0-driven seq `0x22..0x25`), 2 VMMCALL (aux=1, aux=2), 2 MSR traps, 2 CR traps, 5 NPF (`0x800000`, `0x8b0000`, `0x870000`, `0x100000`, probe `0x832000` untimed) |
+| Benign contrast EFI ISO (`run-svm-benign`) | **27** (`TRACE_END count=0x1b`) | 14 CTRR audit (type 8, untimed), 7 device probes (type 4), 4 boot-selftest AMD-Vi DMA faults (type 5: seq `0x16` untimed + 3 timed), 1 VMMCALL (`aux=0xdead`), 0 MSR, 0 CR, 1 NPF (probe `0x832000` untimed) |
 | PVH `-kernel` (no firmware, no IOMMU) | **30** (`TRACE_END count=0x1e`) | 14 CTRR audit, 6 device probes, 1 VMMCALL, 2 MSR traps, 2 CR traps, 5 NPF; all timestamps 0 (`pm_port=0`) |
 
 Live SPTM v3 / Dom1 excerpt from the verified USB run:

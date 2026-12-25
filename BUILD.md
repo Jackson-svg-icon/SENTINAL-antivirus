@@ -48,6 +48,8 @@ export GRUB_EFI_DIR="$HOME/qemu-root/usr/lib/grub/x86_64-efi"
 | x86_64 SVM + AMD-Vi, OVMF EFI ISO | `make -C hypervisor/x86_64 run-svm-amdvi QEMU_BIN=... GRUB_MKRESCUE=...` | **63 PASS / 0 FAIL**, 35 ring records (`count=0x23`) |
 | Bootable UEFI USB image build | `make -C hypervisor/x86_64 usb-image` (with `GRUB_MKSTANDALONE`, `GRUB_EFI_DIR`, `PATH`, `LD_LIBRARY_PATH`) | `dist/sentinel-amd-usb.img`, **35 MiB (36,700,160 bytes)** |
 | USB image boot (OVMF 4M + xHCI + `amd-iommu,dma-remap=on` + `edu`) | QEMU command in `hypervisor/README-HARDWARE.md` §6; inspect `/tmp/serial-usb.log` | **64 PASS / 0 FAIL**, 36 ring records (`TRACE_END count=0x24`) |
+| Adversarial dynamic test (synthetic fake-signed-driver/DMA Dom0, OVMF + AMD-Vi + `edu` + explicit `e1000`) | `make -C hypervisor/x86_64 run-svm-adversary` (environment above) | **68 PASS / 0 FAIL**, 40 ring records (`TRACE_END count=0x28`), 4 Dom0-driven AMD-Vi IOPF faults (`dma_f=8`), 4/4 grant expiry; AI saturates `anomalous=1` (`logit_q12=0x9c4a5`) |
+| Benign contrast (same hypervisor objects, non-escalating Dom0) | `make -C hypervisor/x86_64 run-svm-benign` (environment above) | **53 PASS / 0 FAIL**, 27 ring records (`TRACE_END count=0x1b`), MILESTONE3 only (`dma_f=4`); AI saturates `anomalous=1` (`logit_q12=0x400e5`) |
 
 Command notes:
 
@@ -58,6 +60,15 @@ Command notes:
 - Count checks: `grep -cF '[PASS]' /tmp/serial-usb.log` → `64`,
   `grep -cF '[FAIL]' /tmp/serial-usb.log` → `0`,
   `grep 'TRACE_END' /tmp/serial-usb.log` → `[HV] TRACE_END count=0x24`.
+- `run-svm-adversary` / `run-svm-benign` need the same environment block (OVMF,
+  GRUB, `LD_LIBRARY_PATH`). Their Makefile recipes wrap QEMU in `timeout 45 ...
+  || true`, so QEMU is killed by the timeout after Dom1 completes and the make
+  target exits 0; capture the serial log and check `grep -cF '[PASS]'` (68 / 53),
+  `grep -cF '[FAIL]'` (0), and `grep 'TRACE_END'` (`count=0x28` / `count=0x1b`).
+  Scenario, evidence, TCG PT-relaxation dependency, honest gaps (no signature
+  engine; e1000/edu/SMBus class quarantine also in benign; AI `anomalous=1`
+  saturated for all runs) and why a real Windows VM guest cannot run on this
+  harness: [`hypervisor/README-ADVERSARIAL.md`](hypervisor/README-ADVERSARIAL.md).
 
 ## Build-only / clean commands
 
@@ -80,6 +91,14 @@ make -C hypervisor/x86_64 clean
 - The Intel VMX path builds but cannot execute VMXON on the dev PC; VT-d runs
   before VMXON/VMRUN and was re-verified under QEMU TCG (`run-svm-efi`).
 - No SMMUv3/IOMMU driver on ARM64; ARM64 is not part of the x86_64 USB image.
+- The adversarial dynamic test is synthetic and QEMU TCG only: no real driver
+  is loaded or signature-verified, no NIC driver or packet exfiltration is
+  exercised, the e1000/edu/SMBus quarantine is the pre-existing device-class
+  policy (it also happens in the benign contrast), and the guest PTE rewrite
+  relies on the documented TCG PT relaxation. A real Windows guest cannot boot
+  under this harness (fixed-layout synthetic Dom0/Dom1 payloads; no guest
+  UEFI/ACPI/APIC/timer/storage/device-passthrough support). See
+  [`hypervisor/README-ADVERSARIAL.md`](hypervisor/README-ADVERSARIAL.md).
 - The archived .NET host simulator lives under `archive/host-sim/`; see the
   root `README.md` and `docs/ARCHITECTURE.md` for the repository layout and
   architecture.

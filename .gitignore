@@ -29,6 +29,8 @@ hypervisor/**/*.flat
 hypervisor/**/*.o
 hypervisor/**/iso/
 hypervisor/**/iso-efi/
+hypervisor/**/iso-efi-adv/
+hypervisor/**/iso-efi-benign/
 hypervisor/x86_64/build-usb/
 hypervisor/tests/test_sptm
 hypervisor/tests/test_sptm.exe

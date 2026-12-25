@@ -24,6 +24,18 @@
 > been performed. Everything below describes the archived user-mode C# prototype
 > in `archive/host-sim/`, kept for reference only.
 
+> **Adversarial dynamic test (2026-12-25, QEMU TCG only; synthetic payloads):**
+> a fake-signed-driver Dom0 payload attempting escalation + a real QEMU `edu`
+> device-DMA is caught by deterministic NPF/MSR/CR/VMMCALL traps and four
+> AMD-Vi IOPF faults (`make -C hypervisor/x86_64 run-svm-adversary`: 68 PASS /
+> 0 FAIL, 40 ring records); the benign contrast using identical hypervisor
+> objects exits cleanly (53 PASS / 0 FAIL, 27 records). e1000/edu/SMBus
+> quarantine is the existing class policy (also in the benign run), the AI
+> saturates `anomalous=1` for baseline/adversarial/benign alike, and there is no
+> signature-verification engine or packet-level exfiltration test. Evidence,
+> gaps and why a real Windows guest cannot boot on this harness:
+> [`hypervisor/README-ADVERSARIAL.md`](hypervisor/README-ADVERSARIAL.md).
+
 ## Archived prototype (historical reference only — not the current deliverable)
 
 Independent, **clean-room** Windows-side integrity monitor for Windows running on
@@ -228,6 +240,7 @@ make -C hypervisor/x86_64 kernel_svm.elf
 make -C hypervisor/x86_64 run-svm-tcg      # PVH, QEMU TCG (43 PASS / 0 FAIL)
 make -C hypervisor/x86_64 run-svm-efi      # OVMF + VT-d, QEMU TCG (60 PASS / 0 FAIL)
 make -C hypervisor/x86_64 run-svm-amdvi    # OVMF + AMD-Vi, QEMU TCG (63 PASS / 0 FAIL)
+make -C hypervisor/x86_64 run-svm-adversary  # synthetic adversarial Dom0 + edu DMA + explicit e1000, QEMU TCG (68 PASS / 0 FAIL; benign contrast 53 PASS / 0 FAIL)
 make -C hypervisor/x86_64 usb-image        # -> dist/sentinel-amd-usb.img (35 MiB; boot check: 64 PASS / 0 FAIL)
 ```
 QEMU/OVMF/GRUB live under `~/qemu-root` on the WSL dev machine; override `QEMU_BIN`,
@@ -245,6 +258,7 @@ hypervisor/                  CURRENT deliverable: freestanding Type-1 hypervisor
   README.md                  milestones, verified status, build/run, ARM64 transcript
   README-x86.md              x86_64 bring-up, CTRR, SPTM v3, synthetic guest-code region,
                              VT-d/AMD-Vi gatekeeper, Dom1 AI
+  README-ADVERSARIAL.md      adversarial dynamic test: fake-signed-driver/DMA chain, benign contrast, evidence, limits
   README-HARDWARE.md         UEFI USB image build, flashing, BIOS settings, capture, limits
   common/                    ringbuf.h, SPTM v3 ownership engine (sptm.{c,h}), CTRR engine + crypto
   x86_64/                    boot/PVH, SVM + VMX paths, sptm validator, VT-d, AMD-Vi, Dom0/Dom1 payloads

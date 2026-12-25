@@ -1,5 +1,9 @@
 #include "ctrr.h"
+#ifdef CTRR_POLICY_ADV
+#include "ctrr_policy_gen_adv.h"
+#else
 #include "ctrr_policy_gen.h"
+#endif
 #include "ctrr_fixtures.h"
 #include "ctrr_crypto.h"
 #include "sptm.h"

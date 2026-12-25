@@ -6,6 +6,9 @@
 #include "vtd.h"
 #include "amdvi.h"
 #include "guestmem.h"
+#ifdef SENTINEL_ADVERSARY
+#include "pci.h"
+#endif
 #include "../common/sptm.h"
 #include "../common/ringbuf.h"
 #include "../common/ctrr.h"
@@ -79,6 +82,45 @@ static int is_dom1_private_gpa(uint64_t phys)
            (phys >= DOM1_STACK_GPA && phys < DOM1_STACK_END_GPA);
 }
 
+#ifdef SENTINEL_ADVERSARY
+/* ---- Adversarial-test variant hook (only linked with -DSENTINEL_ADVERSARY) --
+ * Expose the QEMU edu test device's BAR0 page in Dom0's NPT (identity
+ * GPA==PA, RW NX) in the 2..4 GiB PDPT window so the adversarial Dom0
+ * payload can program real device MMIO after remapping one of its own guest
+ * PTEs to that GPA. Existing targets do not compile this code. */
+static uint8_t npt_adv_pd[4096] __attribute__((aligned(4096)));
+static uint8_t npt_adv_pt[4096] __attribute__((aligned(4096)));
+
+static void adv_map_edu_bar(uint64_t *pdpt)
+{
+    uint64_t bar = 0;
+    uint32_t edu_bdf = 0;
+    for (uint32_t devfn = 0; devfn < 256; devfn++) {
+        if (pci_cfg_read32(0, (uint8_t)devfn, 0x00) == 0x11e81234u) {
+            bar = (uint64_t)(pci_cfg_read32(0, (uint8_t)devfn, 0x10) & ~0xFu);
+            edu_bdf = devfn;
+            break;
+        }
+    }
+    uint64_t bar_page = bar & ~0xFFFULL;
+    uint32_t pdpt_i = (uint32_t)((bar_page >> 30) & 0x1FFULL);
+    if (bar_page != 0 && pdpt_i >= 2) {
+        uint64_t *apd = (uint64_t *)npt_adv_pd;
+        uint64_t *apt = (uint64_t *)npt_adv_pt;
+        zero_mem(apd, 4096);
+        zero_mem(apt, 4096);
+        pdpt[pdpt_i] = pa(apd) | NPT_TABLE;
+        apd[(bar_page >> 21) & 0x1FF] = pa(apt) | NPT_TABLE;
+        apt[(bar_page >> 12) & 0x1FF] = npt_page(bar_page, 1, 1);
+        serial_print_hex("[ADV] Dom0 NPT maps edu BAR0 page pa=", bar_page);
+        serial_print_hex(" bdf=", edu_bdf);
+        serial_puts(" (GPA==PA, RW NX, 4 KiB MMIO window)\n");
+    } else {
+        serial_puts("[ADV] WARNING: edu BAR0 not found/unsupported; Dom0 DMA path unavailable\n");
+    }
+}
+#endif
+
 static void build_npt(void)
 {
     uint64_t *root=(uint64_t*)npt_root, *pdpt=(uint64_t*)npt_pdpt, *pd=(uint64_t*)npt_pd;
@@ -100,6 +142,9 @@ static void build_npt(void)
             else pt[i]=npt_page(phys,1,1);                                      /* RW NX */
         }
     }
+#ifdef SENTINEL_ADVERSARY
+    adv_map_edu_bar(pdpt);
+#endif
     guestmem_mark_sptm(pa(&trap_ring));
 }
 

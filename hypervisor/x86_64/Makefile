@@ -11,6 +11,16 @@ LDFLAGS := -T linker.ld -nostdlib -static --no-relax
 AI_OBJ  := ../watchdog/ai/watchdog_ai.o
 OBJS    := boot.o main.o serial.o fb.o vmx.o guest.o guest2.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o ctrr_crypto.o ctrr.o $(AI_OBJ)
 OBJS_SVM := boot.o main.o serial.o fb.o vmx.o guest_svm.o guest2_svm.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm.o svm_launch.o ctrr_crypto.o ctrr.o $(AI_OBJ)
+
+# Adversarial test variant (-DSENTINEL_ADVERSARY): same hypervisor sources
+# plus the adv-only NPT edu-BAR hook in svm.c and its own CTRR policy header
+# (the linked .text differs from the normal kernel). The benign contrast
+# kernel links the identical hypervisor objects with a non-escalating Dom0
+# payload, so both share ctrr_policy_gen_adv.h.
+ADV_CFLAGS := $(CFLAGS) -DSENTINEL_ADVERSARY
+CTRR_CFLAGS_ADV := $(ADV_CFLAGS) -DCTRR_POLICY_ADV
+OBJS_SVM_ADV := boot.o main.o serial.o fb.o vmx.o guest_adv_svm.o guest2_svm.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm_adv.o svm_launch.o ctrr_crypto.o ctrr_adv.o $(AI_OBJ)
+OBJS_SVM_BENIGN := boot.o main.o serial.o fb.o vmx.o guest_benign_svm.o guest2_svm.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm_adv.o svm_launch.o ctrr_crypto.o ctrr_adv.o $(AI_OBJ)
 VPATH   := ../common
 QEMU_BIN ?= qemu-system-x86_64
 QEMU_LDIR ?= $(HOME)/qemu-root/usr/share/qemu
@@ -20,6 +30,7 @@ TIMEOUT ?= 8
 all: kernel.elf sentinel.iso
 
 CTRR_LINK = sh tools/link_with_ctrr.sh "$(CC)" "$(CFLAGS)" "$(LD)" "$(LDFLAGS)" $@ ../common/ctrr.c ctrr.o ctrr_policy_gen.h tools/gen_ctrr_policy.py
+CTRR_LINK_ADV = sh tools/link_with_ctrr.sh "$(CC)" "$(CTRR_CFLAGS_ADV)" "$(LD)" "$(LDFLAGS)" $@ ../common/ctrr.c ctrr_adv.o ctrr_policy_gen_adv.h tools/gen_ctrr_policy.py
 
 kernel.elf: $(OBJS) ctrr_policy_gen.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
 	$(CTRR_LINK) $(OBJS)
@@ -28,8 +39,21 @@ kernel.elf: $(OBJS) ctrr_policy_gen.h tools/gen_ctrr_policy.py tools/link_with_c
 kernel_svm.elf: $(OBJS_SVM) ctrr_policy_gen.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
 	$(CTRR_LINK) $(OBJS_SVM)
 
+# Adversarial dynamic-test kernels (QEMU TCG only; never used by normal targets).
+kernel_svm_adv.elf: $(OBJS_SVM_ADV) ctrr_policy_gen_adv.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
+	$(CTRR_LINK_ADV) $(OBJS_SVM_ADV)
+
+kernel_svm_benign.elf: $(OBJS_SVM_BENIGN) ctrr_policy_gen_adv.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
+	$(CTRR_LINK_ADV) $(OBJS_SVM_BENIGN)
+
 ctrr.o: ../common/ctrr.c ../common/ctrr.h ../common/ctrr_fixtures.h ../common/ctrr_crypto.h ../common/sptm.h ctrr_policy_gen.h
 	$(CC) $(CFLAGS) -c $< -o $@
+
+ctrr_adv.o: ../common/ctrr.c ../common/ctrr.h ../common/ctrr_fixtures.h ../common/ctrr_crypto.h ../common/sptm.h ctrr_policy_gen_adv.h
+	$(CC) $(CTRR_CFLAGS_ADV) -c $< -o $@
+
+svm_adv.o: svm.c svm.h serial.h vmx.h vtd.h amdvi.h pci.h guestmem.h ../common/sptm.h ../common/ringbuf.h ../common/ctrr.h
+	$(CC) $(ADV_CFLAGS) -c $< -o $@
 
 $(AI_OBJ): ../watchdog/ai/watchdog_ai.c ../watchdog/ai/watchdog_ai.h ../watchdog/ai/watchdog_weights.h
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -106,6 +130,46 @@ run-svm-amdvi: svm-efi.iso
 	  -device edu \
 	  -cdrom svm-efi.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
 
+# Adversarial dynamic test (QEMU TCG only): OVMF + AMD-Vi + edu + an explicit
+# user-mode netdev/e1000 endpoint ("sketchy" link) with the adversarial Dom0
+# payload (kernel_svm_adv.elf). The benign contrast target runs the same
+# hypervisor/QEMU flags with the non-escalating payload (kernel_svm_benign.elf).
+adv-efi.iso: kernel_svm_adv.elf grub.cfg
+	mkdir -p iso-efi-adv/boot/grub
+	cp kernel_svm_adv.elf iso-efi-adv/boot/kernel.elf
+	cp grub.cfg iso-efi-adv/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -d $(GRUB_EFI_DIR) -o $@ iso-efi-adv
+
+benign-efi.iso: kernel_svm_benign.elf grub.cfg
+	mkdir -p iso-efi-benign/boot/grub
+	cp kernel_svm_benign.elf iso-efi-benign/boot/kernel.elf
+	cp grub.cfg iso-efi-benign/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -d $(GRUB_EFI_DIR) -o $@ iso-efi-benign
+
+run-svm-adversary: adv-efi.iso
+	cp $(OVMF_VARS) /tmp/sentinel-ovmf-vars-adv.fd
+	LD_LIBRARY_PATH=$(HOME)/qemu-root/usr/lib/x86_64-linux-gnu:$(HOME)/qemu-root/lib/x86_64-linux-gnu \
+	timeout $(TIMEOUT_EFI) $(QEMU_BIN) -L $(QEMU_LDIR) -machine q35,kernel-irqchip=split -m 512 -accel tcg -cpu EPYC,+svm \
+	  -drive if=pflash,format=raw,unit=0,file=$(OVMF_CODE),readonly=on \
+	  -drive if=pflash,format=raw,unit=1,file=/tmp/sentinel-ovmf-vars-adv.fd \
+	  -device amd-iommu,dma-remap=on \
+	  -device edu \
+	  -netdev user,id=sketchy \
+	  -device e1000,netdev=sketchy \
+	  -cdrom adv-efi.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
+
+run-svm-benign: benign-efi.iso
+	cp $(OVMF_VARS) /tmp/sentinel-ovmf-vars-benign.fd
+	LD_LIBRARY_PATH=$(HOME)/qemu-root/usr/lib/x86_64-linux-gnu:$(HOME)/qemu-root/lib/x86_64-linux-gnu \
+	timeout $(TIMEOUT_EFI) $(QEMU_BIN) -L $(QEMU_LDIR) -machine q35,kernel-irqchip=split -m 512 -accel tcg -cpu EPYC,+svm \
+	  -drive if=pflash,format=raw,unit=0,file=$(OVMF_CODE),readonly=on \
+	  -drive if=pflash,format=raw,unit=1,file=/tmp/sentinel-ovmf-vars-benign.fd \
+	  -device amd-iommu,dma-remap=on \
+	  -device edu \
+	  -netdev user,id=sketchy \
+	  -device e1000,netdev=sketchy \
+	  -cdrom benign-efi.iso -boot d -display none -serial mon:stdio -monitor none -no-reboot || true
+
 GRUB_MKSTANDALONE ?= grub-mkstandalone
 GRUB_USB_MODULES := part_gpt part_msdos fat normal boot configfile echo test search search_fs_file search_label all_video efi_gop video_bochs video_cirrus serial multiboot2
 USB_BUILD := build-usb
@@ -135,6 +199,6 @@ usb-image: kernel_svm.elf grub-usb.cfg tools/mkusbimg.py
 	@ls -l $(USB_IMG)
 
 clean:
-	rm -rf iso iso-efi $(USB_BUILD) *.o kernel.elf kernel_svm.elf sentinel.iso sentinel-efi.iso svm-efi.iso ../../dist/sentinel-amd-usb.img $(AI_OBJ)
+	rm -rf iso iso-efi iso-efi-adv iso-efi-benign $(USB_BUILD) *.o kernel.elf kernel_svm.elf kernel_svm_adv.elf kernel_svm_benign.elf sentinel.iso sentinel-efi.iso svm-efi.iso adv-efi.iso benign-efi.iso ../../dist/sentinel-amd-usb.img $(AI_OBJ)
 
-.PHONY: all run run-svm-tcg run-svm-efi run-svm-amdvi usb-image clean
+.PHONY: all run run-svm-tcg run-svm-efi run-svm-amdvi run-svm-adversary run-svm-benign usb-image clean
