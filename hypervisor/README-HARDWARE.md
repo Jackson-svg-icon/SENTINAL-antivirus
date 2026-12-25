@@ -6,10 +6,10 @@ GRUB2 `BOOTX64.EFI`, and the expected serial/framebuffer output. It is written f
 someone with a physical AMD test machine and a USB stick. Read the honest limits at
 the end before treating any run as real-silicon validation.
 
-**Status:** the image was built and booted end-to-end in **QEMU TCG only**
-(OVMF 4M + USB storage + AMD-Vi + `edu`): **62 PASS / 0 FAIL**, 36 ring records
-(`TRACE_END count=0x24`). No real-silicon AMD-V/AMD-Vi boot has been performed in
-this session.
+**Status (re-verified 2026-12-25):** the image was built and booted end-to-end in
+**QEMU TCG only** (OVMF 4M + USB storage + AMD-Vi + `edu`): **64 PASS / 0 FAIL**,
+36 ring records (`TRACE_END count=0x24`). No real-silicon AMD-V/AMD-Vi boot has
+been performed in this session.
 
 ## 1. Build the image
 
@@ -64,7 +64,7 @@ headers and CRCs written by `mkusbimg.py`.
    framebuffer **and** COM1 (`[FB] GOP framebuffer addr=... (mirrored with COM1)`).
    Without a tag it falls back to the 80×25 VGA text buffer at `0xB8000`.
 4. Hypervisor self-protection checks → ACPI RSDP/IVRS discovery → AMD-Vi init
-   (if IVRS present) → AMD SVM setup → SPTM v2 NPT + validator self-tests →
+   (if IVRS present) → AMD SVM setup → SPTM v3 NPT + validator self-tests →
    CTRR policy check + boot self-test → PCI bus-0 probe/staging → Dom0 test
    payload → paging-off GUEST_PT probe → Dom1 watchdog (36 ring records, 10
    features, 2,723-param integer AI) → AMD-Vi allow/quarantine verdicts → grant
@@ -146,9 +146,9 @@ screendump /tmp/sentinel-usb.ppm
 (The framebuffer is a console mirror, not a graphics stack; there is no USB/NIC/FS
 driver in the hypervisor.)
 
-## 5. Expected output (verified QEMU TCG USB run, 62 PASS / 0 FAIL)
+## 5. Expected output (verified QEMU TCG USB run, 64 PASS / 0 FAIL)
 
-The full verified transcript had 62 `[PASS]`, 0 `[FAIL]`, 36 ring records
+The full verified transcript had 64 `[PASS]`, 0 `[FAIL]`, 36 ring records
 (`[HV] TRACE_END count=0x24`) and ended with:
 
 ```
@@ -159,12 +159,14 @@ The full verified transcript had 62 `[PASS]`, 0 `[FAIL]`, 36 ring records
 [PASS] EFER.SVME enabled
 [PASS] HSAVE configured
 [PASS] NPT built (HV RAM unmapped, payload R+X, PT pages R-only NX)
-[PASS] SPTM validator rejects retargeted data->code leaf ...
-[PASS] SPTM validator rejects NX-marked code leaf ...
-[PASS] SPTM validator rejects PS huge page in guest PD[4] ...
-[PASS] SPTM validator rejects non-writable guest PT leaf ...
-[PASS] SPTM validator Dom0 tables leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0
-[PASS] SPTM validator Dom1 tables leaves=0xf00 mapped=0x5e dead=0xea2 violations=0
+[PASS] SPTM validator rejects retargeted data->code leaf (0x810000->0x800000) err_gva=0x810000 err_code=0x8
+[PASS] SPTM validator rejects NX-marked code leaf (0x800000) err_gva=0x800000 err_code=0x8
+[PASS] SPTM validator rejects PS huge page in guest PD[4] err_gva=0x800000 err_code=0x3
+[PASS] SPTM validator rejects non-writable guest PT leaf (0x830000) err_gva=0x830000 err_code=0x4
+[PASS] SPTM validator rejects non-HV_PRIVATE NPT/EPT table root (0x8e0000) err_gva=0x0 err_code=0xa
+[PASS] SPTM validator rejects orphan GUEST_PT page (0x83a000) err_gva=0x0 err_code=0xb
+[PASS] SPTM validator Dom0 tables tables=0xb leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0
+[PASS] SPTM validator Dom1 tables tables=0xb leaves=0xf00 mapped=0x5e dead=0xea2 violations=0
 [PASS] CTRR policy hashes verified (Core .text + Dom1 .text)
 [PASS] CTRR (a) unauthorized write to active .text faults (Core + Dom1)
 [PASS] CTRR (b) valid staged payload hash/version/Ed25519 verified + committed to Slot B
@@ -192,9 +194,9 @@ The full verified transcript had 62 `[PASS]`, 0 `[FAIL]`, 36 ring records
 [PASS] MILESTONE2 COMPLETE (SVM)
 [PASS] VMRUN launching 32-bit paging-off PT-write probe guest (strict R-only NPT PT)
 [PASS] NPF write violation trapped (guest page table R-only in NPT)
-[PASS] SPTM v2 post-trap validator: Dom0 tables unchanged ...
+[PASS] SPTM v3 post-trap validator: Dom0 tables unchanged (tables=0xb leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)
 [PASS] PT-probe guest VMMCALL exit
-[PASS] SPTM v2 live PT-write trap verified (GUEST_PT page R-only in NPT, tables unchanged)
+[PASS] SPTM v3 live PT-write trap verified (GUEST_PT page R-only in NPT, tables unchanged)
 [PASS] AMD-Vi allow bdf=0x0 class=0x6000000 domid=0x100 ...
 [PASS] AMD-Vi allow bdf=0x8 class=0x3000002 domid=0x101 ...
 [PASS] AMD-Vi quarantine bdf=0x10 class=0x2000000 ...
@@ -236,7 +238,7 @@ Notes:
 - TCG timing values (`burst_rate_us`, `dt_ticks`, `elapsed_ticks`) vary per run.
 - Without a valid ACPI RSDP/IVRS (for example, PVH direct boot) AMD-Vi prints
   `[AMDVI] no RSDP found (ACPI scan)` / `[AMDVI] no IVRS table` and the AMD-Vi
-  lines are absent; the PVH run verifies 41 PASS / 0 FAIL with 30 ring records.
+  lines are absent; the PVH run verifies 43 PASS / 0 FAIL with 30 ring records.
 
 ## 6. Reproduce the verified QEMU USB run
 
@@ -267,7 +269,7 @@ timeout 90 qemu-system-x86_64 \
 Then inspect `/tmp/serial-usb.log`:
 
 ```sh
-grep -c '\[PASS\]' /tmp/serial-usb.log    # 62
+grep -c '\[PASS\]' /tmp/serial-usb.log    # 64
 grep -c '\[FAIL\]' /tmp/serial-usb.log    # 0
 grep 'TRACE_END' /tmp/serial-usb.log      # [HV] TRACE_END count=0x24
 ```
@@ -317,9 +319,11 @@ current image targets AMD-Vi.
   VBS or HVCI owns it. The USB image is for a machine where SENTINEL is the
   bare-metal hypervisor; it is not a drop-in for a VBS/HVCI-protected Windows
   guest.
-- **Not an EDR replacement.** The Dom0 "guest AV `.text`" region
-  (`0x8B0000..0x8C0000`) is a synthetic protected test region; no Windows AV
-  engine is loaded, and there is no USB/NIC/storage stack in the hypervisor.
+- **Not an antivirus / not an EDR replacement.** The Dom0 region serial-labeled
+  "guest AV `.text`" (`0x8B0000..0x8C0000`) is a synthetic protected guest-code
+  test region; no Windows AV engine is loaded, and there is no
+  USB/NIC/storage stack in the hypervisor. SENTINEL is a bare-metal Type-1
+  hypervisor and guest integrity monitor research prototype.
 - **AMD-Vi scope.** Bus-0 probe only, up to 32 tracked endpoints, 4 KiB leaf
   pages, one 2 MiB IOVA region per device, no interrupt remapping; verified only
   against QEMU's `amd-iommu` model (`dma-remap=on`). No real-silicon AMD-Vi or
@@ -331,4 +335,5 @@ current image targets AMD-Vi.
 - **Unsigned image.** Secure Boot must be off (or the image must be signed and
   enrolled by your own process, which is out of scope here).
 - **ARM64 is separate.** `hypervisor/arm64/kernel.elf` is a QEMU `virt` EL2 image
-  (18 PASS / 0 FAIL), not part of this x86_64 USB image.
+  (51 PASS / 0 FAIL, SPTM v3 Stage-2 guard + HVC #1 request monitor), not part
+  of this x86_64 USB image.

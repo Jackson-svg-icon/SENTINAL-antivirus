@@ -8,18 +8,23 @@ longer the target. The real target is `hypervisor/`: a freestanding C/asm Type-1
 hypervisor (x86_64 VMX/EPT first, ARM64 EL2 second) verified in QEMU. This document
 describes that, and where the archived prototype fits historically.
 
-**Current milestone:** CTRR (Code Tamper-Resistant Region) update engine on x86_64
-and ARM64, protected guest AV `.text` tamper trap, AMD-Vi per-device IOMMU
-gatekeeper, bootable UEFI USB image (`dist/sentinel-amd-usb.img`), and a
+**Current milestone:** SPTM v3 ownership/generation/reclaim engine with validator,
+CTRR (Code Tamper-Resistant Region) update engine on x86_64 and ARM64, synthetic
+guest-code `.text` tamper trap (serial label "guest AV .text"), VT-d/AMD-Vi
+per-device IOMMU gatekeeper, ARM64 EL2 Stage-2 guarded domains + HVC #1 request
+monitor, bootable UEFI USB image (`dist/sentinel-amd-usb.img`), and a
 2,723-parameter 10-feature Dom1 integer AI trained on a 100,000-row dataset (real
 Microsoft GUIDE shard + pinned Microsoft BIG 2015 shard + QEMU trap windows). All
 results are QEMU TCG only; the ≥95% AI accuracy target is honestly **unmet**.
+SENTINEL is a hypervisor / integrity-monitoring research prototype, **not an
+antivirus** (no file/process scanning, no realtime protection, no remediation, no
+Windows guest support yet; Dom0/Dom1 are synthetic test payloads).
 
 ## Privilege model
 
 | Layer | Where | Status |
 |---|---|---|
-| L0 hypervisor (HV) | VMX root operation (x86) / EL2 (ARM) | **Built**: x86_64 Intel VMX code-complete (unverified here); AMD SVM path verified in QEMU TCG (M1–M3 + SPTM v2 + CTRR + guest AV `.text` + strict VT-d/AMD-Vi + Dom1 AI; 62 PASS USB / 41 PASS PVH); ARM64 verified in QEMU TCG (M3 Dom1 + M4 + CTRR; 18 PASS) |
+| L0 hypervisor (HV) | VMX root operation (x86) / EL2 (ARM) | **Built**: x86_64 Intel VMX code-complete (unverified here); AMD SVM path verified in QEMU TCG (M1–M3 + SPTM v3 + CTRR + synthetic guest-code `.text` + strict VT-d/AMD-Vi + Dom1 AI; 64 PASS USB / 60 PASS OVMF VT-d / 63 PASS OVMF AMD-Vi / 43 PASS PVH); ARM64 verified in QEMU TCG (M3 Dom1 + M4 + CTRR + SPTM v3 Stage-2 guard domains/validator + HVC #1 request monitor; 51 PASS) |
 | Dom1 watchdog | Second guest domain, own EPT/stage-2, raw ring buffer, advisory integer AI | **Built**: ARM verified; x86 SVM verified in QEMU TCG |
 | Main guest (Dom0 payload) | EL1 / VMX non-root Ring-0 payload in QEMU tests | Test payloads in `guest.S` / `guest_svm.S` |
 | Windows in-guest sensor (former Tier 1) | Windows user mode | **Archived** (`archive/host-sim/`); a future Windows guest agent can feed a real HV, but is not the HV |
@@ -43,20 +48,28 @@ protect a guest whose Ring -1 is owned by Hyper-V/VBS/HVCI.
 
 ## x86_64 (hypervisor/x86_64) — verified in QEMU TCG
 
-**Verified runs:**
+**Verified runs (re-run 2026-12-25, all QEMU TCG; all 0 FAIL):**
 
 - **Bootable UEFI USB image** (`dist/sentinel-amd-usb.img`; OVMF 4M + GRUB2
   standalone + `-device amd-iommu,dma-remap=on -device edu`, `-accel tcg -cpu
-  EPYC,+svm`): **62 PASS / 0 FAIL**, 36 ring records (`TRACE_END count=0x24`),
+  EPYC,+svm`): **64 PASS / 0 FAIL**, 36 ring records (`TRACE_END count=0x24`),
   AMD-Vi enabled and 4/4 grant expiry verified, framebuffer + COM1 mirror.
+- **OVMF EFI VT-d** (`make run-svm-efi`, `-device intel-iommu,intremap=on -device
+  edu`): **60 PASS / 0 FAIL**, 32 ring records (`TRACE_END count=0x20`), 7 endpoints
+  (4 allow / 3 quarantine, `distinct_s2=0x7 shared_s2=0x0`), grant expiry 4/4.
+- **OVMF EFI AMD-Vi** (`make run-svm-amdvi`, `-device amd-iommu,dma-remap=on
+  -device edu`): **63 PASS / 0 FAIL**, 35 ring records (`TRACE_END count=0x23`),
+  7 endpoints (4 allow / 3 quarantine, `distinct_pt=0x7 shared_pt=0x0`).
 - **PVH `-kernel`** (`make run-svm-tcg`; no firmware → no ACPI RSDP → VT-d/AMD-Vi
-  skipped): **41 PASS / 0 FAIL**, 30 ring records (`TRACE_END count=0x1e`).
+  skipped): **43 PASS / 0 FAIL**, 30 ring records (`TRACE_END count=0x1e`).
 - **Intel VMX path**: code-complete; VMXON is denied on the dev PC by the Hyper-V
   L0 feature-control lock (`IA32_FEATURE_CONTROL=0x100005`; WSL2-KVM and WHPX both
   reach `[FAIL] VMXON failed (CF)`); QEMU TCG masks VMX. Not claimed until a
   bare-metal KVM/real-silicon run exists. Details: `hypervisor/README-x86.md`.
+- **Host SPTM unit tests** (`make -C hypervisor/tests test`): **76 passed, 0 failed**.
+  **ARM64 EL2** (`make -C hypervisor/arm64 run`): **51 PASS / 0 FAIL** (below).
 
-Milestones exercised by both verified AMD SVM runs:
+Milestones exercised by all verified AMD SVM runs:
 
 - **Boot**: Multiboot2 header → 32-bit entry builds identity tables covering 0..4
   GiB (so the GOP framebuffer MMIO BAR is reachable) → Long Mode; PVH note type 18
@@ -66,8 +79,9 @@ Milestones exercised by both verified AMD SVM runs:
   CR0.WP=1, EFER.NXE=1; VMCB intercepts; `IA32_LSTAR`/`IA32_EFER` MSR-bitmap write
   traps and CR0/CR4 write traps (write suppressed, ring record, RIP advanced).
 - **NPT/EPT**: hypervisor RAM `[1 MiB, 8 MiB)` unmapped (`Present=0`); guest code
-  `R+X` (writes trap); guest AV `.text` `0x8B0000..0x8C0000` `R+X` (writes trap);
-  Dom1-private pages unmapped in Dom0; MSR/CR tamper traps.
+  `R+X` (writes trap); synthetic guest-code `.text` region `0x8B0000..0x8C0000`
+  `R+X` (writes trap; printed as "guest AV .text"); Dom1-private pages unmapped in
+  Dom0; MSR/CR tamper traps.
 - **Dom1**: second VMCB domain; `common/ringbuf.h` carries trap records from
   hypervisor to the watchdog payload (COM1 output, deterministic device verdicts,
   10-feature accumulation, advisory integer AI, VMMCALL done).
@@ -120,50 +134,91 @@ Milestones exercised by both verified AMD SVM runs:
 - **GDT fix**: `boot_gdt`/`boot_gdt_ptr` moved from `.text.boot` to `.rodata`
   because the CPU's Accessed-bit update was mutating the CTRR-hashed `.text`.
 
-## Guest AV `.text` tamper protection (Part 2)
+## Synthetic guest-code `.text` tamper region (Part 2)
 
-x86_64 only: a 64 KiB protected guest AV `.text` region at `0x8B0000..0x8C0000`
-(`DOM0_KERNEL_RX_GPA` / alias `DOM0_KERNEL_RX`) is registered as SPTM
-`GUEST_CODE`, mapped executable in Dom0's 4 KiB guest page tables and locked
-**R+X (W=0)** in NPT/EPT. The Dom0 test payload writes `0xCC` to `0x8B0000`; the
-hardware NPF/EPT write violation is classified by `sptm_check_access()`, pushed to
-the trap ring as type 1 (`gpa=0x8b0000`, write qualification), and increments Dom1
-`tamper_flag_count` (live runs: `tamper=5` including LSTAR/EFER/CR0/CR4 tamper
-traps). The ARM64 port does not implement this guest AV region/tamper counter. The
-region is a synthetic protected test region; no Windows AV engine is loaded and no
-EDR drop-in claim is made.
+x86_64 only: a 64 KiB synthetic guest-code `.text` region at `0x8B0000..0x8C0000`
+(`DOM0_KERNEL_RX_GPA` / alias `DOM0_KERNEL_RX`, serial label "guest AV .text") is
+registered as SPTM `GUEST_CODE`, mapped executable in Dom0's 4 KiB guest page
+tables and locked **R+X (W=0)** in NPT/EPT. The Dom0 test payload writes `0xCC` to
+`0x8B0000`; the hardware NPF/EPT write violation is classified by
+`sptm_check_access()`, pushed to the trap ring as type 1 (`gpa=0x8b0000`, write
+qualification), and increments Dom1 `tamper_flag_count` (live runs: `tamper=5`
+including LSTAR/EFER/CR0/CR4 tamper traps). The ARM64 port does not implement this
+region/tamper counter. The region is a synthetic protected test region; no Windows
+AV engine is loaded, it is not an antivirus or EDR, and no EDR drop-in claim is made.
 
-## ARM64 (hypervisor/arm64) — M4 + Dom1 + CTRR, verified in QEMU TCG
+## ARM64 (hypervisor/arm64) — M4 + SPTM v3 Stage-2 guard + Dom1 + CTRR, verified in QEMU TCG
 
-- Entry at EL2 (`-machine virt,virtualization=on -cpu cortex-a76 -m 256`); EL3→EL2
-  drop handled if started higher.
-- EL2 stage-1: identity tables, kernel pages RO+X (4K split), `SCTLR_EL2.WXN=1`.
-- Stage-2: 4K granule, SL0=1 start-at-L1 (SL0=2/L0 requires 44-bit PA per ARM
-  S2InvalidSL; QEMU cortex-a76 is 40-bit — measured `PARange=0x2`), HV RAM
-  `[0x40000000,0x42000000)` unmapped, payload RX, UART device-mapped.
-- Traps: HVC from EL1 (resumed), stage-2 data abort on HV-RAM read (DFSC L2
-  translation fault) — both printed `[PASS]` on PL011 serial in QEMU.
+Verified 2026-12-25 in QEMU TCG (`qemu-system-aarch64 -machine
+virt,virtualization=on -cpu cortex-a76 -m 256`, `make -C hypervisor/arm64 run`):
+**51 PASS / 0 FAIL**, 31 Dom1 ring records (`seq 0x1..0x1f`: 14 CTRR audit type 8,
+1 HVC type 3, 4 stage-2 faults type 1, 4 accepted HVC #1 requests type 9, 8 denied
+requests type 10).
+
+- Entry at EL2 (EL3→EL2 drop handled if started higher); EL2 stage-1 identity
+  tables keep kernel pages RO+X with `SCTLR_EL2.WXN=1`.
+- **Stage-2 guard domains** (`arm64/s2_guard.c/.h`): two independent 8K-aligned L1
+  Stage-2 domains with distinct VMIDs (1 = Dom0 guest, 2 = Dom1 AI); all table
+  pages live in SPTM `HV_PRIVATE` memory. Only minimal windows are mapped:
+  Dom0 maps guest RX code (`0x42000000..`), an RW stack + test page
+  (`0x43000000..0x43002000`), and the PL011 UART page; Dom1 maps AI RX code
+  (`0x44000000..`), RW stack (`0x45000000`), the shared trap-ring alias at IPA
+  `0x43000000`, and UART. Hypervisor RAM `[0x40000000, 0x42000000)` and
+  everything else are absent/default-deny; only 4 KiB pages are permitted.
+- **Independent validator** (`s2_guard_validate`): walks each domain's tables,
+  checks table ownership (`HV_PRIVATE`), rejects block mappings, verifies leaf
+  owner state against SPTM, identity PA (no alias), R/W/X permissions, memory
+  attributes, and complete accounting of owned guest/AI frames; rejects orphan
+  owned frames outside the declared windows. Live passes: Dom0 `tables=0x7
+  mapped=0x3 device=0x1 owned=0x3 violations=0`, Dom1 `tables=0x8 mapped=0x3
+  device=0x1 owned=0x3 violations=0`. Negative self-tests: 7 validator rejects
+  (writable code leaf, executable data leaf, HV block mapping, AI-private page in
+  Dom0, guest-owned table pointer, guest page in Dom1, orphan `GUEST_DATA`
+  ownership) plus safe `HV_RECLAIM` scrub reclamation of the orphan and
+  restoration of both valid domains.
+- **EL2 HVC #1 memory-request monitor**: Dom0 requests `(op, ipa, expected_gen)`
+  for `query` / `seal_rx` (`GUEST_DATA→GUEST_CODE`) / `unseal_rw`
+  (`GUEST_CODE→GUEST_DATA`) on the two-page MPU window `0x43000000..0x43002000`
+  only. SPTM transition and Stage-2 leaf update happen together with TLB
+  invalidation, readback check, and rollback on failure; stale generation,
+  unaligned/out-of-window IPA, bad op, HV/AI/UART addresses, and any Dom1 request
+  are denied without mutating SPTM state or leaf. Accepted requests push ring
+  type 9 (`reason=op`, `aux=new generation`); denials push type 10
+  (`reason=status`, `aux=(op<<32)|expected_gen`). Dom1's HVC #1 is denied
+  (`status=-1`, no ownership authority).
+- **Guest/trap flow**: EL1 payload makes HVC #1 query/seal_rx/unseal_rw calls,
+  executes the sealed RX page, takes a Stage-2 store fault on it, exercises
+  stale-generation denials and recovery, a Dom0 read of the AI-private page, W^X
+  store fault on RX code, a denied-request matrix, and a terminal HV-RAM read
+  Stage-2 fault; HVC #0 trap and `MILESTONE4 COMPLETE` / `MILESTONE3 (ARM Dom1
+  watchdog) COMPLETE` pass.
 - **CTRR**: same `common/ctrr.c` + crypto with ARM64 hooks (`ctrr_arch_set_perm`
   AP[2]/PXN|UXN, `tlbi vae2is` + `TTBR0_EL2`, `CNTPCT_EL0`, `el2_sync_current`
-  probe recovery) and `arm64/ctrr_policy_gen.h`.
-- Dom1: separate stage-2 (VTTBR switch), ring page at IPA `0x43000000` mapped to
-  the HV-owned ring page only; watchdog prints each trap record and HVCs done.
-- **Verified run: 18 PASS / 0 FAIL**, 16 Dom1 records: 14 CTRR audit (type 8) +
-  1 HVC (type 3, `gpa=0x44000010`) + 1 stage-2 fault (type 1,
-  `gpa=0x400064bb`). The latter two carry stale `FAR_EL2`/register values from the
-  last EL2 `uart_puts` string (guest actually read `0x40000000`; logged
-  `far_el2=0x400064bb`, `esr_el2=0x93c18006`); reported honestly. The ARM64 port
-  has no 4K guest-PT validator or IOMMU driver.
+  probe recovery) and `arm64/ctrr_policy_gen.h`; all 11 CTRR PASS lines.
+- **Dom1**: separate Stage-2 domain (VTTBR switch, distinct VMID), consumes all 31
+  ring records and signals EL2.
+- **Limits**: QEMU TCG only (no ARM64 hardware run); no 4K guest-PT validator,
+  no SMMUv3/IOMMU driver, no synthetic guest-code `.text` tamper counter, and the
+  Stage-2 domains map only the small fixed test windows above.
 
-## SPTM v2 page ownership (x86_64)
+## SPTM v3 page ownership, generations, safe reclamation + 4K guest page tables
 
-SPTM v2 (`common/sptm.c/.h`, x86_64 `guestmem.h`/`main.c`/`svm.c`) makes the
-ownership model concrete over 4 KiB frames in `[0, 2 GiB)` with seven states:
-`FREE=0, GUEST_DATA=1, GUEST_CODE=2, GUEST_PT=3, AI_PRIVATE=4, DMA_ALLOWED=5,
-HV_PRIVATE=6`. Locked states (`HV_PRIVATE`, `AI_PRIVATE`, `GUEST_CODE`,
-`GUEST_PT`) cannot be reassigned; `DMA_ALLOWED` is only reachable from
-`FREE`/`GUEST_DATA` and reverts only to `GUEST_DATA`.
+SPTM v3 (`common/sptm.c/.h`, x86_64 `guestmem.h`/`main.c`/`svm.c`, ARM64
+`arm64/s2_guard.c`) is the shared ownership metadata authority over 4 KiB frames
+in `[0, 2 GiB)` with seven states: `FREE=0, GUEST_DATA=1, GUEST_CODE=2,
+GUEST_PT=3, AI_PRIVATE=4, DMA_ALLOWED=5, HV_PRIVATE=6`. Compact per-frame arrays
+(`frame_state[512K]` + `frame_gen[1M]` + `frame_dma_owner[1M]` = 2.5 MiB BSS)
+carry owner state, 16-bit generation, and single-device DMA owner.
 
+- **Transitions**: actor-gated (`HV_CORE`, `HV_IOMMU`, `HV_RECLAIM`,
+  `GUEST_REQUEST`, `AI`). Only `HV_CORE` provisions; locked states (`HV_PRIVATE`,
+  `AI_PRIVATE`, `GUEST_CODE`, `GUEST_PT`) allow only idempotent re-marks; `AI`
+  cannot mutate ownership. Each transition bumps the per-frame generation;
+  generation `0xFFFF` fails closed (no wrap). `DMA_ALLOWED` is reachable only from
+  `GUEST_DATA` via a non-zero device id, is owned by that single device, and
+  reverts only to `GUEST_DATA` on owner revoke/expiry. `HV_RECLAIM` scrubs
+  `GUEST_DATA` pages and marks them `FREE` atomically (all-or-nothing: any
+  protected/locked/DMA-owned frame in the range refuses the whole range).
 - **4 KiB guest page tables**: Dom0 and Dom1 each get 11 `GUEST_PT` pages
   (PML4/PDPT/PD + 8 PTs) identity-mapping `[0x100000, 0x1000000)`, low 1 MiB
   non-present, leaves `P|RW|A|D` with `NX=0` only on code; guest RW=1 on
@@ -172,17 +227,23 @@ HV_PRIVATE=6`. Locked states (`HV_PRIVATE`, `AI_PRIVATE`, `GUEST_CODE`,
   **R-only NX with A|D pre-set** (writes trap). Dom1-private GPA ranges (ring
   window `0x870000`, code `0x880000..0x890000`, GDT/IDT, Dom1 PTs, stack) are
   unmapped in Dom0's NPT/EPT. CTRR Slot B/staging are `HV_PRIVATE`.
-- **Validator**: `sptm_validate_guest_pt()` walks the guest 4-level table and
+- **Validator**: `sptm_validate_guest_pt_ex()` walks the guest 4-level table and
   composes each 4 KiB leaf with NPT/EPT, enforcing owner classes, no PS huge
-  pages, guest leaf `0x63`, table pages owned `GUEST_PT`, and per-owner R/W/X
-  invariants. Four negative self-tests run before guest launch, followed by
-  live Dom0 (`leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0`) and Dom1
-  (`leaves=0xf00 mapped=0x5e dead=0xea2 violations=0`) validation.
+  pages, guest leaf `0x63`, table pages owned `GUEST_PT`, L2 table/root pages
+  owned `HV_PRIVATE`, no duplicate/cyclic PT pages, orphan `GUEST_PT` metadata
+  detection inside a declared window, and per-owner R/W/X invariants. Six
+  negative self-tests run before guest launch (retargeted data→code leaf,
+  NX-marked code leaf, PS huge page, non-writable guest PT leaf, non-HV_PRIVATE
+  NPT/EPT table root `err_code=0xa`, orphan `GUEST_PT` page `err_code=0xb`),
+  followed by live Dom0 (`tables=0xb leaves=0xf00 mapped=0x7a2 dead=0x75e
+  violations=0`) and Dom1 (`tables=0xb leaves=0xf00 mapped=0x5e dead=0xea2
+  violations=0`) validation. Host unit tests cover the engine: **76 passed,
+  0 failed** (`hypervisor/tests/test_sptm.c`).
 - **Trap policy**: NPF/EPT violations are classified by owner (`GUEST_CODE`
-  writes `0x800000` and guest AV `0x8b0000`, `AI_PRIVATE` read `0x870000`,
-  `HV_PRIVATE` read `0x100000`, `GUEST_PT` write `0x832000`) and the PT-write path
-  re-validates the tables post-trap. An NPF trap-loop guard aborts after >8
-  identical faults.
+  writes `0x800000` and synthetic guest-code `.text` `0x8b0000`, `AI_PRIVATE`
+  read `0x870000`, `HV_PRIVATE` read `0x100000`, `GUEST_PT` write `0x832000`)
+  and the PT-write path re-validates the tables post-trap. An NPF trap-loop guard
+  aborts after >8 identical faults.
 - **QEMU TCG caveat (honest)**: QEMU 10.2.1 `target/i386/tcg/system/excp_helper.c`
   `ptw_translate()` probes every guest PTE with write access through NPT
   (`probe_access_full_mmu(..., MMU_DATA_STORE, MMU_NESTED_IDX, ...)`), so a
@@ -199,19 +260,22 @@ HV_PRIVATE=6`. Locked states (`HV_PRIVATE`, `AI_PRIVATE`, `GUEST_CODE`,
   own PT-write store traps as well.
 - **Intel VMX**: same builders/validator/trap handling compiled into `kernel.elf`
   (including the `.code32` probe symbol), but VMX cannot execute on the dev PC
-  (Hyper-V nested feature-control lock); no Intel SPTM v2 execution claim.
-  **ARM64**: ownership marks renamed to the shared states with the ring frame
-  carved as `AI_PRIVATE`; the 4K guest-PT validator is x86_64-only so far.
+  (Hyper-V nested feature-control lock); no Intel SPTM v3 execution claim.
+  **ARM64**: shared ownership states; Stage-2 guard domains, independent
+  validator, and HVC #1 request monitor are in `arm64/s2_guard.c` (see ARM64
+  section above); the 4K guest-PT validator remains x86_64-only.
 - **Verified in QEMU TCG only** (USB image: OVMF + AMD SVM + AMD-Vi + Dom1 AI;
-  PVH: no firmware/IOMMU): all four validator negative self-tests, live Dom0/Dom1
-  table validation, `[PASS] SPTM v2 live PT-write trap verified`, 36-record USB /
-  30-record PVH telemetry flow, Dom1 live vectors (USB `[2,3,1,4,4,16384,5,1000,
-  255,840]` → logit `0x78b0a`; PVH `[2,3,1,0,2,0,5,1000,0xd7,480]` → logit
-  `0x52f2a`; both match Python; advisory), IOMMU gatekeeper/expiry and M1–M3 all
-  PASS. Real-silicon AMD-V/AMD-Vi/Intel VT-d remains unverified here. No
+  AMD-Vi EFI ISO; VT-d EFI ISO; PVH: no firmware/IOMMU): six validator negative
+  self-tests, live Dom0/Dom1 table validation, `[PASS] SPTM v3 live PT-write trap
+  verified`, 36-record USB / 35-record AMD-Vi / 32-record VT-d / 30-record PVH
+  telemetry flows, Dom1 live vectors (USB `[2,3,1,4,4,16384,5,1000,255,840]` →
+  logit `0x78b0a`; PVH `[2,3,1,0,2,0,5,1000,0xd7,480]` → logit `0x52f2a`; both
+  match Python; advisory), IOMMU gatekeeper/expiry and M1–M3 all PASS.
+  Real-silicon AMD-V/AMD-Vi/Intel VT-d remains unverified here. No
   AMD-Vi/SMMUv3/DART/SPTM hardware claim, no VBS/HVCI-protected Windows guest
-  compatibility claim (Hyper-V owns Ring -1 there), no EDR drop-in claim. Full
-  transcripts: `hypervisor/README-x86.md` and `hypervisor/README-HARDWARE.md`.
+  compatibility claim (Hyper-V owns Ring -1 there), and not an antivirus or EDR
+  replacement. Full transcripts: `hypervisor/README-x86.md` and
+  `hypervisor/README-HARDWARE.md`.
 
 ## IOMMU / DMA fences
 
@@ -220,14 +284,15 @@ can only reach pages its stage-2/EPT maps, and HV RAM / locked code are unmapped
 or read-only there, so DMA to them faults in hardware. On x86 the hypervisor has
 two IOMMU drivers selected from ACPI tables:
 
-- **Intel VT-d** (`x86_64/vtd.c`, verified earlier in QEMU TCG with
-  `-device intel-iommu,intremap=on`): PCI bus-0 probe, one empty staging
-  second-level domain per device (unique DID `0x100+slot`, default-deny), real
-  FRCD fault decode → revoke + PCI block + ring record, explicit 4 KiB per-device
-  grants after Dom1's deterministic verdict, and 2 s grant TTL expiry. Verified in
-  an earlier OVMF run (pre-CTRR/AMD-Vi): 7 devices, 4 allow / 3 quarantine,
-  `edu` DMA fault caught, grant expiry verified.
-- **AMD-Vi** (`x86_64/amdvi.{c,h}`, current verified image): parse ACPI IVRS (IVHD
+- **Intel VT-d** (`x86_64/vtd.c`, re-verified 2026-12-25 via `make run-svm-efi`
+  in QEMU TCG with `-device intel-iommu,intremap=on -device edu`): PCI bus-0
+  probe, one empty staging second-level domain per device (unique DID
+  `0x100+slot`, default-deny), real FRCD fault decode → revoke + PCI block + ring
+  record, explicit 4 KiB per-device grants after Dom1's deterministic verdict,
+  and 2 s grant TTL expiry. Current run: **60 PASS / 0 FAIL**, 32 ring records,
+  7 devices (4 allow / 3 quarantine), `edu` DMA fault caught, 4/4 grant expiry.
+- **AMD-Vi** (`x86_64/amdvi.{c,h}`, current USB image and `run-svm-amdvi`):
+  parse ACPI IVRS (IVHD
   types 0x10/0x11), 4 KiB-aligned Device Table (65,536 DTEs = 2 MiB), Command
   Buffer (256 entries = 4 KiB) and Event Log (1,024 entries = 16 KiB) in
   `HV_PRIVATE`; **default-deny all PCIe BDFs** (empty shared root table); every
@@ -237,11 +302,13 @@ two IOMMU drivers selected from ACPI tables:
   QUARANTINE keeps the empty table, revokes grants and clears the PCI command
   register; Event Log IOPF/devtab polling revokes + blocks + pushes
   `RING_TYPE_DMA_FAULT`; grants carry a PM-timer TTL and expire/restore SPTM;
-  the IOMMU's own PCI function (self BDF, `0x20` in QEMU) is excluded. Verified on
-  the USB image (QEMU `-device amd-iommu,dma-remap=on -device edu`): 8 endpoints
-  (4 allow / 4 quarantine, `distinct_pt=8 shared_pt=0`), 4 `edu` IOPF events
-  (`devid=0x28 code=0x2 info=0x2009 iova=0x0 read`), 4/4 grant expiry
-  (`allowed=4 expired=4 revoked=4 blocked=4 sptm_restored=4`). QEMU requires
+  the IOMMU's own PCI function (self BDF, `0x20` in QEMU) is excluded. Re-verified
+  2026-12-25 in QEMU TCG (`-device amd-iommu,dma-remap=on -device edu`): EFI ISO
+  (`run-svm-amdvi`) **63 PASS / 0 FAIL**, 35 ring records, 7 endpoints (4 allow /
+  3 quarantine, `distinct_pt=7 shared_pt=0`); USB image **64 PASS / 0 FAIL**, 36
+  ring records, 8 endpoints (4 allow / 4 quarantine, `distinct_pt=8 shared_pt=0`),
+  4 `edu` IOPF events (`devid=0x28 code=0x2 info=0x2009 iova=0x0 read`), 4/4 grant
+  expiry (`allowed=4 expired=4 revoked=4 blocked=4 sptm_restored=4`). QEMU requires
   `dma-remap=on`; the default `dma-remap=off` leaves devices in passthrough.
 
 Limits: bus-0 probe only, up to 32 tracked endpoints, 4 KiB leaves, one 2 MiB IOVA
@@ -315,12 +382,13 @@ enforcement remain authoritative. Details, metrics and honest limits are in
 `make -C x86_64 usb-image` builds `dist/sentinel-amd-usb.img` (35 MiB,
 36,700,160 B): GPT + FAT32 ESP with standalone GRUB2 `BOOTX64.EFI`, CTRR-linked
 `kernel_svm.elf`, and `grub-usb.cfg` (serial + console, `gfxpayload=1024x768x32`).
-The console is mirrored to the GOP/VGA framebuffer and COM1. Verified in QEMU TCG
-(OVMF 4M + USB storage + AMD-Vi + `edu`): **62 PASS / 0 FAIL**, 36 ring records.
+The console is mirrored to the GOP/VGA framebuffer and COM1. Re-verified
+2026-12-25 in QEMU TCG (OVMF 4M + USB storage + AMD-Vi + `edu`): **64 PASS /
+0 FAIL**, 36 ring records (`TRACE_END count=0x24`).
 Flashing, BIOS/UEFI settings (UEFI only, SVM on, AMD-Vi/IOMMU on, Secure Boot off,
 Hyper-V/VBS/HVCI off), capture steps and real-hardware checklist are in
 `hypervisor/README-HARDWARE.md`. Real-silicon AMD-V/AMD-Vi validation has not been
-performed in this session.
+performed; the image is build/emulator-verified only.
 
 ## Prior art
 

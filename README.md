@@ -1,17 +1,30 @@
-# SENTINAL — EL2/Aura integrity monitor + guest antivirus (MVP)
+# SENTINEL — bare-metal Type-1 hypervisor & guest integrity monitor (research prototype)
+
+> **Not an antivirus.** SENTINEL is a Type-1 hypervisor / integrity-monitoring
+> research prototype (bare-metal x86_64 SVM/VMX and ARM64 EL2). It does **not** scan
+> files or processes, does **not** provide realtime protection, quarantine/removal or
+> remediation, and its Dom1 AI is advisory-only (`promoted: false`). It does not run
+> a Windows guest yet — Dom0/Dom1 are synthetic test payloads — and every runtime
+> result is QEMU TCG emulation only, not real-silicon validation.
 
 > **PIVOT (see `hypervisor/README.md`):** the real target is now `hypervisor/` — a
 > freestanding C/asm Type-1 hypervisor. **Verified in QEMU TCG:** AMD SVM + OVMF +
-> SPTM v2 + CTRR update engine (x86_64 + ARM64) + guest AV `.text` tamper trap +
-> strict per-device VT-d/AMD-Vi IOMMU gatekeeper + Dom1 watchdog with a 2,723-param
-> 10-feature integer AI (100k-row GUIDE + BIG 2015 + trap-window dataset; real GUIDE
-> held-out accuracy 83.78% @ 0.265% FPR — the ≥95% target is honestly **UNMET**,
-> advisory-only, `promoted: false`); bootable UEFI USB image (`dist/sentinel-amd-usb.img`,
-> 62 PASS / 0 FAIL; PVH 41 PASS / 0 FAIL; ARM64 EL2 18 PASS / 0 FAIL). Intel VMX is
-> code-complete but blocked at VMXON by Hyper-V's nested feature-control lock on the
-> dev PC. All results are QEMU-only; real-silicon SVM/AMD-Vi/VT-d is unverified here.
-> Everything below describes the archived user-mode C# prototype in
-> `archive/host-sim/`, kept for reference only.
+> SPTM v3 ownership/generation/validator + CTRR update engine (x86_64 + ARM64) +
+> synthetic guest-code `.text` tamper trap (serial label "guest AV .text") + strict
+> per-device VT-d/AMD-Vi IOMMU gatekeeper +
+> ARM64 Stage-2 guarded memory domains + EL2 request monitor + Dom1 watchdog with
+> a 2,723-param 10-feature integer AI (100k-row GUIDE + BIG 2015 + trap-window
+> dataset; real GUIDE held-out accuracy 83.78% @ 0.265% FPR — the ≥95% target is
+> honestly **UNMET**, advisory-only, `promoted: false`); bootable UEFI USB image
+> (`dist/sentinel-amd-usb.img`, 64 PASS / 0 FAIL; PVH 43 PASS / 0 FAIL; OVMF EFI
+> VT-d 60 PASS / 0 FAIL; OVMF EFI AMD-Vi 63 PASS / 0 FAIL; ARM64 EL2 51 PASS /
+> 0 FAIL; SPTM host tests 76/76). Intel VMX is code-complete but blocked at VMXON
+> by Hyper-V's nested feature-control lock on the dev PC. All runtime results are
+> QEMU TCG emulation only; no real-silicon SVM/AMD-Vi/VT-d/ARM64 hardware run has
+> been performed. Everything below describes the archived user-mode C# prototype
+> in `archive/host-sim/`, kept for reference only.
+
+## Archived prototype (historical reference only — not the current deliverable)
 
 Independent, **clean-room** Windows-side integrity monitor for Windows running on
 Apple Silicon (the "Aura" stack: an ARM64 Windows guest under a host hypervisor),
@@ -69,7 +82,7 @@ kernel driver — still future.**
 
 ## What it does
 
-**Antivirus (`Sentinel.exe`)**
+**Scanner (`Sentinel.exe`, archived prototype)**
 - **Driver enumerator** — loaded kernel modules via `NtQuerySystemInformation`
   (fallback `EnumDeviceDrivers`), joined to service-registry entries
   (`ImagePath`/`Type`/`Start`) and live SCM state. SHA-256 per driver file.
@@ -142,9 +155,9 @@ Scores flag drivers (`ai-high-risk`/`ai-suspicious`) but **never** quarantine/de
   reports `INSUFFICIENT_DATA` and refuses promotion until ≥30 good + ≥30 bad real rows per kind
   exist (`tools/training-report-real.json`, kept separate from synthetic numbers). Deterministic
   checks remain the authority; AI is triage.
-- **Not an antivirus replacement.** No file scanning of user documents, no realtime
-  process/interception protection, no remediation/quarantine, no cloud reputation.
-  No network code at all in the MVP.
+- **Not an antivirus.** This archived prototype is a driver/surface integrity monitor:
+  no file scanning of user documents, no realtime process/interception protection, no
+  remediation/quarantine, no cloud reputation, no network code at all in the MVP.
 - Known surface limits: `GetSystemFirmwareTable` has no true enumeration (Sentinel probes
   known ACPI signatures and cross-checks the XSDT entry count; duplicate-signature SSDTs
   are only partially visible); RSDP is not exposed via that API on current Windows
@@ -176,7 +189,7 @@ baselines are integrity *references*, store them accordingly (e.g. read-only, ha
 
 | Tier | What | Status |
 |---|---|---|
-| 1. In-guest sensor | Antivirus scan/compare + Bot watch (this repo, Windows) | **Built & verified** |
+| 1. In-guest sensor | Driver/integrity scan/compare + Bot watch (archived prototype, Windows) | **Historically built & verified** |
 | 2a. PC host companion | `Sentinel.Host` authority core: channel, ownership DB, stage-2 tracker, DMA mediation, USB quarantine | **Built & verified on PC** (self-test 23/23; real guest→host round-trip) |
 | 2b. Apple-Silicon EL2 native backend | Swift/VZ host in `host-companion/macos/` owning the VM, feeding EL2 exits into the same core | **Source built, not yet compiled** (no macOS SDK on dev PC; stock VZ has no stage-2 intercept API — Aura exits required) |
 | 3. Signed kernel driver | WHQL/attestation callbacks for in-kernel visibility | Future/optional (testsigning is reported as a finding, never bypassed) |
@@ -207,48 +220,49 @@ such intercept) — the policy logic is identical either way.
 
 ## Build + run
 
-See **`BUILD.md`** (short guide) or:
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-.\dist\Sentinel.exe self-test
-.\dist\Sentinel.exe scan --save-baseline baseline.json
-.\dist\Sentinel.exe compare --baseline baseline.json
-.\dist\Sentinel.Bot.exe --once
-.\dist\Sentinel.Bot.exe --simulate-badusb
-# host authority side (PC): guest publishes, host consumes + reconciles
-New-Item -ItemType Directory -Force C:\sentinel-watch | Out-Null
-.\dist\Sentinel.exe scan --publish-dir C:\sentinel-watch
-.\dist\Sentinel.Host.exe monitor --dir C:\sentinel-watch --once --pin-baseline baseline.json
-.\dist\Sentinel.Host.exe demo
-.\dist\Sentinel.Host.exe self-test
+Current deliverable (hypervisor) — full guide in **`BUILD.md`**:
+```sh
+make -C hypervisor/tests test              # host SPTM unit tests (76 passed, 0 failed)
+make -C hypervisor/arm64 run               # ARM64 EL2, QEMU TCG (51 PASS / 0 FAIL)
+make -C hypervisor/x86_64 kernel_svm.elf
+make -C hypervisor/x86_64 run-svm-tcg      # PVH, QEMU TCG (43 PASS / 0 FAIL)
+make -C hypervisor/x86_64 run-svm-efi      # OVMF + VT-d, QEMU TCG (60 PASS / 0 FAIL)
+make -C hypervisor/x86_64 run-svm-amdvi    # OVMF + AMD-Vi, QEMU TCG (63 PASS / 0 FAIL)
+make -C hypervisor/x86_64 usb-image        # -> dist/sentinel-amd-usb.img (35 MiB; boot check: 64 PASS / 0 FAIL)
 ```
-Exit codes: `0` ok · `2` anomalies/high-risk alerts · `1` usage/IO error.
-Run elevated for authoritative testsigning + catalog checks. Smart App Control may block
-unsigned local builds — see BUILD.md (dev-cert script included, admin-gated).
+QEMU/OVMF/GRUB live under `~/qemu-root` on the WSL dev machine; override `QEMU_BIN`,
+`GRUB_MKRESCUE`, `GRUB_MKSTANDALONE`, `GRUB_EFI_DIR`, `OVMF_CODE`, `OVMF_VARS` (and
+`LD_LIBRARY_PATH` for `grub-mkrescue`) as needed — see `BUILD.md`.
+
+The archived user-mode .NET prototype lives in `archive/host-sim/` (`Sentinel.sln`,
+`src/`, `tools/`, `dataset/`); it is not built by the hypervisor tree. Its original
+run commands and the root `scripts/` helpers are kept for history only.
 
 ## Layout
 
 ```
-Sentinel.sln
-src/Sentinel.Core/        guest models, enumerator, signature/catalog verify, integrity,
-                          ACPI/CPU surface, comparer, AI (Ai/), bot parts (Bot/)
-src/Sentinel.Antivirus/   Sentinel.exe — scan/compare/drivers/surface/self-test (+ --publish-dir)
-src/Sentinel.Bot/         Sentinel.Bot.exe — watch/once/simulate-badusb (detector/reporter only)
-src/Sentinel.Host.Core/   HOST authority core: ownership DB, stage-2 tracker, privop monitor,
-                          DMA mediator, USB quarantine, telemetry transports, HostMonitor
-src/Sentinel.Host/        Sentinel.Host.exe — monitor/demo/self-test (PC build, authority side)
-host-companion/macos/     Swift/VZ native backend source (EL2 tier, later; uncompiled on dev PC)
-tools/train_model.py      synthetic AI trainer -> Ai/model.json (stdlib, seeded)
-tools/collect_real.py     real telemetry -> dataset/real-collected.jsonl (deterministic auto-labels)
-tools/train_real.py       real-data trainer + promotion guardrails (refuses until data suffices)
-dataset/                  schema.json + real-collected.jsonl (148 real-good, 0 real-bad so far)
-scripts/build.ps1         publish exes (win-x64 default; -Runtime win-arm64 for Aura guest)
-scripts/Trust-SentinelDevCert.ps1   optional elevated SAC dev-signing helper
-docs/ARCHITECTURE.md      tiers, EL2/SPTM/IOMMU design + honest status boundaries
-sample-report.json        redacted real scan from the x64 test host
+hypervisor/                  CURRENT deliverable: freestanding Type-1 hypervisor
+  README.md                  milestones, verified status, build/run, ARM64 transcript
+  README-x86.md              x86_64 bring-up, CTRR, SPTM v3, synthetic guest-code region,
+                             VT-d/AMD-Vi gatekeeper, Dom1 AI
+  README-HARDWARE.md         UEFI USB image build, flashing, BIOS settings, capture, limits
+  common/                    ringbuf.h, SPTM v3 ownership engine (sptm.{c,h}), CTRR engine + crypto
+  x86_64/                    boot/PVH, SVM + VMX paths, sptm validator, VT-d, AMD-Vi, Dom0/Dom1 payloads
+  arm64/                     EL2 entry, Stage-2 guard + validator (s2_guard.{c,h}), HVC request
+                             monitor, Dom0/Dom1 payloads, CTRR policy header
+  watchdog/ai/               freestanding 2,723-param integer Dom1 AI, datasets, trainer, host parity test
+  tests/                     host unit tests for SPTM ownership engine (test_sptm.c, Makefile)
+  tools/                     dev-only KVM harness/shim (not shipped in images)
+docs/ARCHITECTURE.md         design, trust model, verified results and honest limits
+BUILD.md                     concise build + run guide for the current hypervisor
+archive/host-sim/            archived user-mode C# prototype (Sentinel.sln, src/, tools/, dataset/)
+scripts/                     archived-prototype PowerShell helpers (legacy root paths, kept for reference)
+host-companion/macos/        uncompiled Swift/VZ sketch from the archived design
+sample-report.json           redacted scan output from the archived prototype
+dist/                        build output (gitignored; e.g. sentinel-amd-usb.img)
 ```
 
-## Status (honest)
+## Archived prototype status (historical, not verified by the current tree)
 
 **Verified on the x64 dev host** (Windows 11 build 26200): guest scan (231 drivers: 148
 digest-verified `Signed`, 80 catalog `Unknown` non-elevated, 3 `FileNotFound`; Secure Boot/
