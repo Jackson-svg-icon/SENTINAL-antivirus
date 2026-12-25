@@ -16,11 +16,15 @@ OBJS_SVM := boot.o main.o serial.o fb.o vmx.o guest_svm.o guest2_svm.o vtd.o amd
 # plus the adv-only NPT edu-BAR hook in svm.c and its own CTRR policy header
 # (the linked .text differs from the normal kernel). The benign contrast
 # kernel links the identical hypervisor objects with a non-escalating Dom0
-# payload, so both share ctrr_policy_gen_adv.h.
+# payload, but its linked .text bytes still differ from the adversarial
+# kernel, so it gets its own policy header/object too (any later Dom0 payload
+# change must regenerate the matching header; do not share one header between
+# two kernels with different .text bytes).
 ADV_CFLAGS := $(CFLAGS) -DSENTINEL_ADVERSARY
 CTRR_CFLAGS_ADV := $(ADV_CFLAGS) -DCTRR_POLICY_ADV
+CTRR_CFLAGS_BENIGN := $(ADV_CFLAGS) -DCTRR_POLICY_BENIGN
 OBJS_SVM_ADV := boot.o main.o serial.o fb.o vmx.o guest_adv_svm.o guest2_svm.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm_adv.o svm_launch.o ctrr_crypto.o ctrr_adv.o $(AI_OBJ)
-OBJS_SVM_BENIGN := boot.o main.o serial.o fb.o vmx.o guest_benign_svm.o guest2_svm.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm_adv.o svm_launch.o ctrr_crypto.o ctrr_adv.o $(AI_OBJ)
+OBJS_SVM_BENIGN := boot.o main.o serial.o fb.o vmx.o guest_benign_svm.o guest2_svm.o vtd.o amdvi.o acpi.o pci.o sptm.o pvh.o svm_adv.o svm_launch.o ctrr_crypto.o ctrr_benign.o $(AI_OBJ)
 VPATH   := ../common
 QEMU_BIN ?= qemu-system-x86_64
 QEMU_LDIR ?= $(HOME)/qemu-root/usr/share/qemu
@@ -31,6 +35,7 @@ all: kernel.elf sentinel.iso
 
 CTRR_LINK = sh tools/link_with_ctrr.sh "$(CC)" "$(CFLAGS)" "$(LD)" "$(LDFLAGS)" $@ ../common/ctrr.c ctrr.o ctrr_policy_gen.h tools/gen_ctrr_policy.py
 CTRR_LINK_ADV = sh tools/link_with_ctrr.sh "$(CC)" "$(CTRR_CFLAGS_ADV)" "$(LD)" "$(LDFLAGS)" $@ ../common/ctrr.c ctrr_adv.o ctrr_policy_gen_adv.h tools/gen_ctrr_policy.py
+CTRR_LINK_BENIGN = sh tools/link_with_ctrr.sh "$(CC)" "$(CTRR_CFLAGS_BENIGN)" "$(LD)" "$(LDFLAGS)" $@ ../common/ctrr.c ctrr_benign.o ctrr_policy_gen_benign.h tools/gen_ctrr_policy.py
 
 kernel.elf: $(OBJS) ctrr_policy_gen.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
 	$(CTRR_LINK) $(OBJS)
@@ -43,14 +48,17 @@ kernel_svm.elf: $(OBJS_SVM) ctrr_policy_gen.h tools/gen_ctrr_policy.py tools/lin
 kernel_svm_adv.elf: $(OBJS_SVM_ADV) ctrr_policy_gen_adv.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
 	$(CTRR_LINK_ADV) $(OBJS_SVM_ADV)
 
-kernel_svm_benign.elf: $(OBJS_SVM_BENIGN) ctrr_policy_gen_adv.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
-	$(CTRR_LINK_ADV) $(OBJS_SVM_BENIGN)
+kernel_svm_benign.elf: $(OBJS_SVM_BENIGN) ctrr_policy_gen_benign.h tools/gen_ctrr_policy.py tools/link_with_ctrr.sh
+	$(CTRR_LINK_BENIGN) $(OBJS_SVM_BENIGN)
 
 ctrr.o: ../common/ctrr.c ../common/ctrr.h ../common/ctrr_fixtures.h ../common/ctrr_crypto.h ../common/sptm.h ctrr_policy_gen.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 ctrr_adv.o: ../common/ctrr.c ../common/ctrr.h ../common/ctrr_fixtures.h ../common/ctrr_crypto.h ../common/sptm.h ctrr_policy_gen_adv.h
 	$(CC) $(CTRR_CFLAGS_ADV) -c $< -o $@
+
+ctrr_benign.o: ../common/ctrr.c ../common/ctrr.h ../common/ctrr_fixtures.h ../common/ctrr_crypto.h ../common/sptm.h ctrr_policy_gen_benign.h
+	$(CC) $(CTRR_CFLAGS_BENIGN) -c $< -o $@
 
 svm_adv.o: svm.c svm.h serial.h vmx.h vtd.h amdvi.h pci.h guestmem.h ../common/sptm.h ../common/ringbuf.h ../common/ctrr.h
 	$(CC) $(ADV_CFLAGS) -c $< -o $@

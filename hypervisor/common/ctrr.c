@@ -1,6 +1,8 @@
 #include "ctrr.h"
-#ifdef CTRR_POLICY_ADV
+#if defined(CTRR_POLICY_ADV)
 #include "ctrr_policy_gen_adv.h"
+#elif defined(CTRR_POLICY_BENIGN)
+#include "ctrr_policy_gen_benign.h"
 #else
 #include "ctrr_policy_gen.h"
 #endif

@@ -52,24 +52,30 @@ variant changes), WSL2 user-space QEMU/OVMF/GRUB under `~/qemu-root`.
 ## What the variant adds
 
 Paths below are relative to `hypervisor/`. The normal build is untouched:
-adv-only code is behind `#ifdef SENTINEL_ADVERSARY` (`x86_64/svm.c`) or
-`#ifdef CTRR_POLICY_ADV` (`common/ctrr.c`), and the normal `ctrr_policy_gen.h`
-and `kernel_svm.elf` path are unchanged (re-verified below).
+adv-only code is behind `#ifdef SENTINEL_ADVERSARY` (`x86_64/svm.c`), and the
+CTRR policy header is selected by `CTRR_POLICY_ADV` / `CTRR_POLICY_BENIGN`
+(`common/ctrr.c`); the normal `ctrr_policy_gen.h` and `kernel_svm.elf` path are
+unchanged (re-verified below).
 
 | File | Role |
 |---|---|
 | `x86_64/guest_adv_svm.S` | New adversarial Dom0 payload (`guest_entry` + `guest_ptprobe_entry`) |
 | `x86_64/guest_benign_svm.S` | New benign contrast payload: same bundle/messages, no escalation/DMA/HV reads |
 | `x86_64/svm.c` | Adv-only `#ifdef SENTINEL_ADVERSARY` hook `adv_map_edu_bar()`: scans bus 0 for `1234:11e8`, maps one 4 KiB `edu` BAR0 page (`GPA==PA`, RW NX) into Dom0's NPT in the 2..4 GiB PDPT window |
-| `common/ctrr.c` | Selects `ctrr_policy_gen_adv.h` when `CTRR_POLICY_ADV` is defined; normal build still includes `ctrr_policy_gen.h` |
-| `x86_64/ctrr_policy_gen_adv.h` | Generated + link-verified CTRR policy for the adv/benign kernels (`CORE_SIZE 0xe2d5`; Dom1 `0x1610` and hash unchanged) |
-| `x86_64/Makefile` | `ADV_CFLAGS`, `OBJS_SVM_ADV`/`OBJS_SVM_BENIGN`, `kernel_svm_adv.elf`, `kernel_svm_benign.elf`, `adv-efi.iso`/`benign-efi.iso`, `run-svm-adversary`, `run-svm-benign`, clean/phony updates |
+| `common/ctrr.c` | Selects `ctrr_policy_gen_adv.h` when `CTRR_POLICY_ADV` is defined, `ctrr_policy_gen_benign.h` when `CTRR_POLICY_BENIGN` is defined; normal build still includes `ctrr_policy_gen.h` |
+| `x86_64/ctrr_policy_gen_adv.h` | Generated + link-verified CTRR policy for the adversarial kernel (`CORE_SIZE 0xe2d5`, core SHA-256 `6d6a0fc5...`; Dom1 `0x1610` and hash unchanged) |
+| `x86_64/ctrr_policy_gen_benign.h` | Generated + link-verified CTRR policy for the benign contrast kernel (`CORE_SIZE 0xe2d5`, core SHA-256 `c43962bf...`; Dom1 `0x1610` and hash unchanged) |
+| `x86_64/Makefile` | `ADV_CFLAGS`, `CTRR_CFLAGS_ADV`/`CTRR_CFLAGS_BENIGN`, `OBJS_SVM_ADV`/`OBJS_SVM_BENIGN`, `ctrr_adv.o`/`ctrr_benign.o`, `kernel_svm_adv.elf`, `kernel_svm_benign.elf`, `adv-efi.iso`/`benign-efi.iso`, `run-svm-adversary`, `run-svm-benign`, clean/phony updates |
 
-Both adv and benign kernels link the **same hypervisor objects** (`svm_adv.o`,
-`ctrr_adv.o`, `guest2_svm.o`, `amdvi.o`, `sptm.o`, `watchdog_ai.o`, ...) and the
-same `ctrr_policy_gen_adv.h`; only the Dom0 payload differs. The adv/benign
-kernel `.text` differs from the normal kernel, hence its own CTRR policy header,
-which `tools/link_with_ctrr.sh` verified against both linked ELFs.
+Both kernels link the **same hypervisor objects** (`svm_adv.o`, `guest2_svm.o`,
+`amdvi.o`, `sptm.o`, `watchdog_ai.o`, ...), but the Dom0 payload differs and the
+payload bytes are part of the CTRR-hashed core `.text` region. The two linked
+ELF images therefore have the same core size (`0xe2d5`) but different core
+SHA-256 values, so each kernel needs its own policy header and `ctrr_*.o`
+object; `tools/link_with_ctrr.sh` link-verifies each against its own header.
+(An earlier revision shared one `ctrr_policy_gen_adv.h`/`ctrr_adv.o` between
+both kernels; that made the generated header flip between the two hashes when
+targets were rebuilt alternately — caught in lead review and fixed here.)
 
 ## Scenario executed (behavioural chain)
 
@@ -122,8 +128,9 @@ grep -cF '[PASS]' /tmp/adv-adversary-svm.log; grep -cF '[FAIL]' /tmp/adv-adversa
 grep -E 'TRACE_END|AI features|AI anomaly|GATEKEEPER COMPLETE' /tmp/adv-adversary-svm.log
 ```
 
-Both targets build `kernel_svm_adv.elf` / `kernel_svm_benign.elf` (verified
-against `ctrr_policy_gen_adv.h`), wrap them in a GRUB-EFI ISO and run:
+Both targets build `kernel_svm_adv.elf` / `kernel_svm_benign.elf` (each verified
+against its own policy header, `ctrr_policy_gen_adv.h` / `ctrr_policy_gen_benign.h`),
+wrap them in a GRUB-EFI ISO and run:
 
 ```
 qemu-system-x86_64 -L .../qemu-root/usr/share/qemu -machine q35,kernel-irqchip=split \
@@ -319,8 +326,13 @@ produced the same results as baseline HEAD `08647f2`:
 | USB image boot (OVMF + xHCI + AMD-Vi + edu) | **64 PASS / 0 FAIL**, 36 records (`0x24`), `logit_q12=0x78b0a`, identical apart from runtime tick counts |
 
 `tools/link_with_ctrr.sh` verified `ctrr_policy_gen.h` against the rebuilt
-`kernel_svm.elf`; `git diff` of `ctrr_policy_gen.h` vs HEAD is empty. Only the
-adv/benign targets use `ctrr_policy_gen_adv.h`.
+`kernel_svm.elf`; `git diff` of `ctrr_policy_gen.h` vs HEAD is empty. The
+adversarial and benign contrast kernels use their own headers
+(`ctrr_policy_gen_adv.h` and `ctrr_policy_gen_benign.h`). After the header
+separation fix, a clean rebuild + re-run of both targets reproduced 68 PASS / 0
+FAIL and 53 PASS / 0 FAIL with no generated-file churn (`git status --short`
+showed only the intended source/header change), and a clean normal rebuild +
+`run-svm-tcg` reproduced 43 PASS / 0 FAIL with `ctrr_policy_gen.h` unchanged.
 
 ## Why a real Windows VM guest cannot be booted/attacked with this harness
 
@@ -365,9 +377,10 @@ attempt was made:
 
 - `hypervisor/x86_64/guest_adv_svm.S` (new adversarial Dom0 payload)
 - `hypervisor/x86_64/guest_benign_svm.S` (new benign contrast payload)
-- `hypervisor/x86_64/ctrr_policy_gen_adv.h` (generated + verified adv/benign CTRR policy)
+- `hypervisor/x86_64/ctrr_policy_gen_adv.h` (generated + verified adversarial-kernel CTRR policy)
+- `hypervisor/x86_64/ctrr_policy_gen_benign.h` (generated + verified benign-contrast-kernel CTRR policy)
 - `hypervisor/x86_64/svm.c` (`SENTINEL_ADVERSARY`-only edu BAR0 NPT hook)
-- `hypervisor/common/ctrr.c` (`CTRR_POLICY_ADV` header selection)
+- `hypervisor/common/ctrr.c` (`CTRR_POLICY_ADV` / `CTRR_POLICY_BENIGN` header selection)
 - `hypervisor/x86_64/Makefile` (adv/benign kernels, ISOs, run targets, clean/phony)
 - `.gitignore` (ignore `iso-efi-adv/`, `iso-efi-benign/` staging dirs)
 - `hypervisor/README-ADVERSARIAL.md` (this file)

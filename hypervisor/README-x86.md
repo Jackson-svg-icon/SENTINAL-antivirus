@@ -819,7 +819,10 @@ image (`usb-image`; re-verified 2026-12-25: 64 PASS / 0 FAIL, 36 ring records) a
 
 `make run-svm-adversary` links a separate kernel (`kernel_svm_adv.elf`,
 `-DSENTINEL_ADVERSARY -DCTRR_POLICY_ADV`, verified against
-`ctrr_policy_gen_adv.h`) whose Dom0 payload (`guest_adv_svm.S`) presents a static
+`ctrr_policy_gen_adv.h`; the benign contrast kernel uses
+`-DCTRR_POLICY_BENIGN` and its own `ctrr_policy_gen_benign.h` because the
+payload bytes are inside the CTRR-hashed core `.text`) whose Dom0 payload
+(`guest_adv_svm.S`) presents a static
 fake-signed driver bundle (no PE/Authenticode parser or verifier exists in the
 hypervisor or guest), attempts LSTAR/EFER/CR0/CR4/VMMCALL escalation,
 code/AV-`.text` writes and AI-private/HV reads, rewrites one guest PTE to map
