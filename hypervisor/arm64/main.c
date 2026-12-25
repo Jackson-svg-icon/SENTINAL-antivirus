@@ -1,24 +1,28 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "uart.h"
+#include "s2_guard.h"
 #include "../common/ringbuf.h"
 #include "../common/sptm.h"
 #include "../common/ctrr.h"
 
-/* SENTINEL Core ARM64 - Milestone 4: EL2 hypervisor in QEMU (virt,virtualization=on).
- * EL2 stage-1 identity tables (kernel RO+X, SCTLR_EL2.WXN=1) + stage-2 tables hiding
- * hypervisor RAM [0x40000000,0x42000000) from the EL1 guest. Guest: HVC trap (PASS),
- * then read of hypervisor RAM -> stage-2 fault trap (PASS). */
+/* SENTINEL Core ARM64 - Milestone 4 + SPTM v3 guarded Stage-2 domains.
+ * EL2 stage-1 identity tables (kernel RO+X, SCTLR_EL2.WXN=1); Stage-2 guard
+ * tables (s2_guard.c) map only declared guest/AI pages and UART, default-deny
+ * everything else including hypervisor RAM [0x40000000,0x42000000).
+ * Guest HVC #0 (trap PASS), HVC #1 restricted memory-protection requests,
+ * live Stage-2 W^X/AI-read traps, then terminal HV read -> Dom1 handoff. */
 
-extern char __hv_start, __hv_rodata_end, __hv_end, __guest_start;
+extern char __hv_start, __hv_rodata_end, __hv_end;
+extern char __guest_start, __guest_end, __dom1_start, __dom1_end;
 extern void guest_entry(void);
 extern void dom1_entry(void);
 
-/* Shared trap ring (Milestone 3): EL2 producer -> Dom1 watchdog consumer.
- * Lives in hypervisor RAM; Dom1 stage-2 maps exactly this page at IPA 0x43000000. */
-static struct trap_ring trap_ring __attribute__((aligned(4096)));
+/* Shared trap ring: EL2 producer -> Dom1 watchdog consumer. Lives in
+ * HV_PRIVATE RAM carved out as AI_PRIVATE for the Dom1 ring alias mapping. */
+struct trap_ring trap_ring __attribute__((aligned(4096)));
 static uint64_t trap_seq;
-static int current_domain; /* 0 = main guest, 1 = Dom1 watchdog */
+static int current_domain; /* 0 = main guest, 1 = Dom1 watchdog/AI */
 
 static void ring_push(uint32_t type, uint64_t reason, uint64_t gpa, uint64_t aux)
 {
@@ -31,7 +35,6 @@ void *memset(void *d, int v, uint64_t n){ uint8_t *p=d; for(uint64_t i=0;i<n;i++
 void *memcpy(void *d, const void *s, uint64_t n){ uint8_t *p=d; const uint8_t *q=s; for(uint64_t i=0;i<n;i++) p[i]=q[i]; return d; }
 
 #define MRS_CURR_EL() ({ uint64_t _v; __asm__ volatile("mrs %0, CurrentEL":"=r"(_v)); _v; })
-#define MRS_ESR() ({ uint64_t _v; __asm__ volatile("mrs %0, ESR_EL2":"=r"(_v)); _v; })
 #define MSR_ELR_EL2(v) __asm__ volatile("msr ELR_EL2, %0"::"r"(v))
 #define MSR_SP_EL1(v)  __asm__ volatile("msr SP_EL1, %0"::"r"(v))
 #define MSR_SPSR_EL2(v) __asm__ volatile("msr SPSR_EL2, %0"::"r"(v))
@@ -50,15 +53,6 @@ static uint8_t el2_l2b[4096] __attribute__((aligned(4096)));
 static uint8_t el2_l3[4096] __attribute__((aligned(4096))); /* 0x40000000..0x40200000: text RO+X, bss RW */
 static uint8_t el2_l3_bss[4096] __attribute__((aligned(4096))); /* 0x40200000..0x40400000: RW NX */
 static uint8_t el2_dom1_l3[4096] __attribute__((aligned(4096))); /* 0x44000000..0x44200000: Dom1 code RO+X */
-
-/* Stage-2 tables. */
-static uint8_t s2_root[4096] __attribute__((aligned(4096)));
-/* L1 table is VTTBR base with SL0=1: hardware/QEMU masks base to 8K (concatenated
- * first-level pair), so this table MUST be 8 KiB aligned. */
-static uint8_t s2_l1a[4096] __attribute__((aligned(8192)));
-static uint8_t s2_l1b[4096] __attribute__((aligned(4096)));
-static uint8_t s2_l2a[4096] __attribute__((aligned(4096)));
-static uint8_t s2_l2b[4096] __attribute__((aligned(4096)));
 
 static uint64_t pa(const void *p){ return (uint64_t)(uintptr_t)p; }
 
@@ -86,47 +80,38 @@ static uint64_t s1_page(uint64_t base, int attridx, int readonly, int pxn){
     return d;
 }
 
-/* Stage-2 block descriptor: valid, MEMATTR[5:2], S2AP_R/W, SH, AF, XN[54:53] */
-static uint64_t s2_block(uint64_t base, uint64_t memattr4, int r, int w, int xn){
-    uint64_t d = base | 1ULL; /* valid, type block (bit1=0) */
-    d |= (memattr4 << 2);
-    if (r) d |= (1ULL<<6);
-    if (w) d |= (1ULL<<7);
-    d |= (3ULL<<8);       /* inner shareable */
-    d |= (1ULL<<10);      /* AF */
-    if (xn) d |= (3ULL<<53);
-    return d;
-}
-static uint64_t s2_table(uint64_t base){ return base | 0x3ULL; }
-/* Stage-2 4K page descriptor: valid|type page, MEMATTR, S2AP R/W, SH, AF, XN. */
-static uint64_t s2_page(uint64_t base, uint64_t memattr4, int r, int w, int xn){
-    uint64_t d = base | 0x3ULL;
-    d |= (memattr4 << 2);
-    if (r) d |= (1ULL<<6);
-    if (w) d |= (1ULL<<7);
-    d |= (3ULL<<8); d |= (1ULL<<10);
-    if (xn) d |= (3ULL<<53);
-    return d;
-}
+static uint64_t align_up_page(uint64_t v){ return (v + 0xFFFULL) & ~0xFFFULL; }
 
-/* Dom1 watchdog domain tables (separate stage-2: VTTBR = dom1_l1, 8K aligned for SL0=1). */
-static uint8_t dom1_l1[4096] __attribute__((aligned(8192)));
-static uint8_t dom1_l2a[4096] __attribute__((aligned(4096)));
-static uint8_t dom1_l2b[4096] __attribute__((aligned(4096)));
-static uint8_t dom1_l3[4096] __attribute__((aligned(4096)));
+/* Provision SPTM frame ownership from static platform layout. */
+static int mark_ownership(void)
+{
+    uint64_t ring = pa(&trap_ring);
+    if ((ring & 0xFFFULL) || ring < RAM_BASE || ring >= HV_END) return -1;
+    if (ring > RAM_BASE) {
+        if (sptm_set_range(RAM_BASE, ring - RAM_BASE, SPTM_HV_PRIVATE) != 0) return -1;
+    }
+    if (sptm_set_range(ring, PAGE, SPTM_AI_PRIVATE) != 0) return -1;
+    if (ring + PAGE < HV_END) {
+        if (sptm_set_range(ring + PAGE, HV_END - (ring + PAGE), SPTM_HV_PRIVATE) != 0)
+            return -1;
+    }
 
-static void build_dom1_tables(void){
-    memset(dom1_l1,0,4096); memset(dom1_l2a,0,4096); memset(dom1_l2b,0,4096); memset(dom1_l3,0,4096);
-    uint64_t *l1=(uint64_t*)dom1_l1, *l2a=(uint64_t*)dom1_l2a, *l2b=(uint64_t*)dom1_l2b, *l3=(uint64_t*)dom1_l3;
-    const uint64_t MEM_NORMAL_WB = 0xFULL, MEM_DEVICE = 0x0ULL;
-    l1[0]=s2_table(pa(dom1_l2a));           /* IPA 0..1GiB */
-    l1[1]=s2_table(pa(dom1_l2b));           /* IPA 1..2GiB */
-    l2a[72]=s2_block(UART_PA,MEM_DEVICE,1,1,1); /* UART */
-    /* Ring page: IPA 0x43000000 -> PA of trap_ring (single 4K page via L3). */
-    l2b[24]=s2_table(pa(dom1_l3));
-    l3[0]=s2_page(pa(&trap_ring),MEM_NORMAL_WB,1,1,1);
-    l2b[32]=s2_block(0x44000000ULL,MEM_NORMAL_WB,1,0,0); /* Dom1 code RX */
-    l2b[40]=s2_block(0x45000000ULL,MEM_NORMAL_WB,1,1,1); /* Dom1 stack RW */
+    uint64_t guest_end = align_up_page(pa(&__guest_end));
+    if (pa(&__guest_start) != S2_GUEST_CODE_BASE || guest_end <= S2_GUEST_CODE_BASE ||
+        guest_end > S2_GUEST_CODE_BASE + 0x200000ULL) return -1;
+    if (sptm_set_range(S2_GUEST_CODE_BASE, guest_end - S2_GUEST_CODE_BASE,
+                       SPTM_GUEST_CODE) != 0) return -1;
+    if (sptm_set_range(S2_GUEST_DATA_BASE, S2_GUEST_DATA_LEN, SPTM_GUEST_DATA) != 0)
+        return -1;
+
+    uint64_t dom1_end = align_up_page(pa(&__dom1_end));
+    if (pa(&__dom1_start) != S2_DOM1_CODE_BASE || dom1_end <= S2_DOM1_CODE_BASE ||
+        dom1_end > S2_DOM1_CODE_BASE + 0x200000ULL) return -1;
+    if (sptm_set_range(S2_DOM1_CODE_BASE, dom1_end - S2_DOM1_CODE_BASE,
+                       SPTM_AI_PRIVATE) != 0) return -1;
+    if (sptm_set_range(S2_DOM1_STACK_BASE, S2_DOM1_STACK_LEN, SPTM_AI_PRIVATE) != 0)
+        return -1;
+    return 0;
 }
 
 static void build_tables(void){
@@ -172,45 +157,12 @@ static void build_tables(void){
         uint64_t phys=0x44000000ULL+((uint64_t)i<<12);
         e3d[i]=s1_page(phys,0,1,0); /* RO+X */
     }
-
-    /* --- Stage-2: IPA==PA, 0..2 GiB; hypervisor [RAM_BASE,HV_END) unmapped --- */
-    memset(s2_root,0,4096); memset(s2_l1a,0,4096); memset(s2_l1b,0,4096);
-    memset(s2_l2a,0,4096); memset(s2_l2b,0,4096);
-    uint64_t *sr=(uint64_t*)s2_root, *s1a=(uint64_t*)s2_l1a, *s1b=(uint64_t*)s2_l1b;
-    uint64_t *s2a=(uint64_t*)s2_l2a, *s2b=(uint64_t*)s2_l2b;
-    sr[0]=s2_table(pa(s2_l1a));
-    s1a[0]=s2_table(pa(s2_l2a)); s1a[1]=s2_table(pa(s2_l2b));
-    (void)s1b;
-    const uint64_t MEM_NORMAL_WB = 0xFULL, MEM_DEVICE = 0x0ULL;
-    for (int i=0;i<512;i++){
-        uint64_t base_a=(uint64_t)i<<21;
-        if (base_a==UART_PA) s2a[i]=s2_block(base_a,MEM_DEVICE,1,1,1);
-        else s2a[i]=s2_block(base_a,MEM_NORMAL_WB,1,1,1);
-        uint64_t base_b=RAM_BASE+((uint64_t)i<<21);
-        if (base_b>=RAM_BASE && base_b<HV_END) s2b[i]=0; /* HIDDEN: hypervisor RAM */
-        else if (base_b>=0x42000000ULL && base_b<0x42200000ULL) {
-            s2b[i]=s2_block(base_b,MEM_NORMAL_WB,1,0,0); /* guest payload: R+X */
-        } else {
-            s2b[i]=s2_block(base_b,MEM_NORMAL_WB,1,1,1); /* RAM: RW, XN */
-        }
-    }
-
-    /* SPTM ownership marks mirroring the stage-2 built above. HV RAM is
-       HV_PRIVATE with the trap-ring frame carved out as AI_PRIVATE. */
-    {
-        uint64_t ring_pa = (uint64_t)(uintptr_t)&trap_ring & ~0xFFFULL;
-        if (ring_pa > RAM_BASE)
-            sptm_set_range(RAM_BASE, ring_pa - RAM_BASE, SPTM_HV_PRIVATE);
-        sptm_set_range(ring_pa, 4096, SPTM_AI_PRIVATE);
-        if (ring_pa + 4096 < HV_END)
-            sptm_set_range(ring_pa + 4096, HV_END - (ring_pa + 4096), SPTM_HV_PRIVATE);
-    }
-    sptm_set_range(0x42000000ULL, 0x200000ULL, SPTM_GUEST_CODE);
-    sptm_set_range(0x43000000ULL, 0x100000ULL, SPTM_GUEST_DATA);
-    sptm_set_range(0x44000000ULL, 0x100000ULL, SPTM_AI_PRIVATE); /* Dom1 watchdog code */
 }
 
-static void hang(void);
+static void hang(void)
+{
+    for (;;) __asm__ volatile("wfi");
+}
 
 /* ---- CTRR architecture hooks (EL2 stage-1 4K tables) ----
  * EL2 identity tables map 0x40000000..0x40400000 and 0x44000000..0x44200000
@@ -324,18 +276,60 @@ void ctrr_arch_audit(uint32_t comp, uint32_t op, uint32_t arg)
 
 void ctrr_arch_log(const char *s) { uart_puts(s); }
 
-/* EL2 sync handler (from lower EL). Signature by asm stub: x0=ESR, x1=FAR, x2=ELR. */
-void el2_sync_from_lower(uint64_t esr, uint64_t far, uint64_t elr)
+/* EL2 sync handler (from lower EL). Signature by asm stub:
+ * x0=ESR, x1=FAR, x2=ELR, x3=saved-register frame (x0..x30). HVC #1 reply is
+ * written into saved x0..x2 and reloaded by boot.S before ERET. */
+void el2_sync_from_lower(uint64_t esr, uint64_t far, uint64_t elr, uint64_t *saved)
 {
     uint64_t ec = esr >> 26;
     if (ec == 0x16) { /* HVC AArch64 */
-        ring_push(3, ec, far, elr);
+        uint64_t imm = esr & 0xFFFFULL;
+        if (imm == 1) {
+            uint64_t op = saved[0], ipa = saved[1], expected_gen = saved[2];
+            uint64_t gen = 0, st = 0;
+            long rc = s2_guard_request(current_domain, op, ipa, expected_gen,
+                                       &gen, &st);
+            if (rc == 0) {
+                ring_push(RING_TYPE_MPU_REQUEST, op, ipa, gen);
+                if (op != (uint64_t)SPTM_REQ_QUERY) {
+                    uart_puts("[EL2] guard request op=");
+                    uart_print_hex("", op);
+                    uart_print_hex(" ipa=", ipa);
+                    uart_print_hex(" gen=", gen);
+                    uart_puts(" state=");
+                    uart_puts(sptm_state_name((enum sptm_state)st));
+                    uart_puts("\n");
+                }
+            } else {
+                uint32_t code = (uint32_t)(-rc);
+                ring_push(RING_TYPE_MPU_DENIED, code, ipa,
+                          (op << 32) | (expected_gen & 0xFFFFFFFFULL));
+                uart_puts("[EL2] guard denied status=-");
+                uart_print_hex("", code);
+                uart_print_hex(" op=", op);
+                uart_print_hex(" ipa=", ipa);
+                uart_puts("\n");
+                if (current_domain == S2_DOM_AI)
+                    uart_puts("[PASS] AI-domain HVC #1 denied (no ownership authority)\n");
+            }
+            saved[0] = (uint64_t)rc;
+            saved[1] = gen;
+            saved[2] = st;
+            MSR_ELR_EL2(elr); /* HVC ELR already points at the next instruction */
+            return;
+        }
+        if (imm != 0) {
+            uart_puts("[FAIL] unknown HVC immediate\n");
+            uart_print_hex("  imm=", imm); uart_puts("\n");
+            hang();
+        }
+        ring_push(RING_TYPE_VMCALL, ec, far, elr);
         if (current_domain == 1) {
             uart_puts("[PASS] MILESTONE3 (ARM Dom1 watchdog) COMPLETE\n");
             hang();
         }
         uart_puts("[PASS] HVC trap from EL1 guest\n");
-        MSR_ELR_EL2(elr + 4);
+        MSR_ELR_EL2(elr); /* HVC ELR already points at the next instruction */
         return;
     }
     if (ec == 0x20) { /* Instruction abort from lower EL: guest fetch outside stage-2 maps */
@@ -345,30 +339,54 @@ void el2_sync_from_lower(uint64_t esr, uint64_t far, uint64_t elr)
         hang();
     }
     if (ec == 0x24) { /* Data abort from lower EL */
-        ring_push(1, ec, far, esr);
-        { enum sptm_state st; sptm_check_access(far, 1, 0, &st);
-          uart_puts("  sptm_state="); uart_puts(sptm_state_name(st)); uart_puts("\n"); }
-        uart_puts("[PASS] Stage-2 fault trapped (guest access outside owned RAM)\n");
+        uint64_t far_page = far & ~0xFFFULL;
+        int is_write = (esr & (1ULL << 6)) != 0;
+        ring_push(RING_TYPE_EPT_VIOLATION, ec, far, esr);
+        enum sptm_state st = sptm_state_of(far_page);
+        uart_puts("  sptm_state="); uart_puts(sptm_state_name(st)); uart_puts("\n");
+
+        if (current_domain == S2_DOM_GUEST && is_write && st == SPTM_GUEST_CODE) {
+            uart_puts("[PASS] Stage-2 write violation trapped (W^X)\n");
+            uart_print_hex("  far_el2=", far); uart_puts("\n");
+            uart_print_hex("  esr_el2=", esr); uart_puts("\n");
+            MSR_ELR_EL2(elr + 4);
+            return;
+        }
+        if (current_domain == S2_DOM_GUEST && !is_write && st == SPTM_AI_PRIVATE &&
+            far_page >= S2_DOM1_CODE_BASE &&
+            far_page < S2_DOM1_CODE_BASE + 0x200000ULL) {
+            uart_puts("[PASS] Dom0 read of AI-private page trapped\n");
+            uart_print_hex("  far_el2=", far); uart_puts("\n");
+            uart_print_hex("  esr_el2=", esr); uart_puts("\n");
+            MSR_ELR_EL2(elr + 4);
+            return;
+        }
+        if (current_domain == S2_DOM_GUEST && st == SPTM_HV_PRIVATE &&
+            far_page >= RAM_BASE && far_page < HV_END) {
+            uart_puts("[PASS] Stage-2 fault trapped (guest access outside owned RAM)\n");
+            uart_print_hex("  far_el2=", far); uart_puts("\n");
+            uart_print_hex("  esr_el2=", esr); uart_puts("\n");
+            uart_puts("[PASS] MILESTONE4 COMPLETE\n");
+            /* Hand off to Dom1 AI domain (separate Stage-2 VMID/tables). */
+            current_domain = S2_DOM_AI;
+            __asm__ volatile("msr VTTBR_EL2, %0"::"r"(s2_guard_vttbr(S2_DOM_AI)));
+            __asm__ volatile("dsb ish; isb" ::: "memory");
+            MSR_SP_EL1(S2_DOM1_STACK_BASE + S2_DOM1_STACK_LEN);
+            MSR_SPSR_EL2(0x3C5ULL);
+            MSR_ELR_EL2((uint64_t)(uintptr_t)&dom1_entry);
+            __asm__ volatile("dsb sy; isb" ::: "memory");
+            return;
+        }
+        uart_puts("[FAIL] unhandled lower-EL data abort\n");
         uart_print_hex("  far_el2=", far); uart_puts("\n");
         uart_print_hex("  esr_el2=", esr); uart_puts("\n");
-        uart_puts("[PASS] MILESTONE4 COMPLETE\n");
-        /* Hand off to Dom1 watchdog domain (separate stage-2 via VTTBR switch);
-           stub eret with modified ELR_EL2/SP_EL1 enters Dom1 at EL1. */
-        current_domain = 1;
-        __asm__ volatile("msr VTTBR_EL2, %0"::"r"(pa(dom1_l1)));
-        MSR_SP_EL1(0x45800000ULL);
-        MSR_SPSR_EL2(0x3C5ULL);
-        MSR_ELR_EL2((uint64_t)(uintptr_t)&dom1_entry);
-        __asm__ volatile("dsb sy; isb");
-        return;
+        hang();
     }
     uart_puts("[FAIL] unexpected EL2 trap ec=");
     uart_print_hex("", ec); uart_puts("\n");
     uart_print_hex("  far=", far); uart_puts("\n");
-    for (;;) __asm__ volatile("wfi");
+    hang();
 }
-
-static void hang(void){ for(;;) __asm__ volatile("wfi"); }
 
 /* EL2-current sync exceptions: recover the armed CTRR active-.text write
  * probe (permission fault on EL2 stage-1 RO+X page); anything else is fatal. */
@@ -400,8 +418,16 @@ void kmain(void)
     uart_print_hex("hv=", (uint64_t)(uintptr_t)&__hv_start); uart_puts("\n");
     uart_print_hex("guest=", (uint64_t)(uintptr_t)&__guest_start); uart_puts("\n");
 
+    if (mark_ownership() != 0) {
+        uart_puts("[FAIL] SPTM ownership provisioning\n");
+        hang();
+    }
+    uart_puts("[PASS] SPTM v3 ownership provisioned (HV_PRIVATE/guest/AI/DMA-free windows)\n");
     build_tables();
-    build_dom1_tables();
+    if (s2_guard_build() != 0) {
+        uart_puts("[FAIL] Stage-2 guard build from SPTM ownership\n");
+        hang();
+    }
     uart_puts("[PASS] EL2 stage-1 + stage-2 tables built (HV RAM hidden from guest)\n");
 
     /* EL2 MMU on: MAIR attr0=Normal WB, attr1=Device-nGnRnE(0x00 done by reset 0). */
@@ -422,6 +448,16 @@ void kmain(void)
     else
         uart_puts("[FAIL] SCTLR_EL2.WXN/M readback\n");
 
+    /* Stage-2 configuration: 40b IPA, 4K, SL0=1 (8K-aligned concatenated L1),
+       distinct VMID per domain; guest domain active before guard selftest. */
+    __asm__ volatile("msr VTCR_EL2, %0"::"r"(0x223558ULL));
+    __asm__ volatile("msr VTTBR_EL2, %0"::"r"(s2_guard_vttbr(S2_DOM_GUEST)));
+    __asm__ volatile("isb" ::: "memory");
+    if (s2_guard_selftest() != 0) {
+        uart_puts("[FAIL] Stage-2 guard selftest\n");
+        hang();
+    }
+
     /* CTRR: verify active Core + Dom1 .text hashes/RO mappings, run the
        A/B slot commit / cold-boot fallback / anti-rollback / timeout self-test
        with real EL2 permission-fault probes, then launch the EL1 guest. */
@@ -431,17 +467,14 @@ void kmain(void)
     }
     (void)ctrr_selftest();
 
-    /* Stage-2 + HCR: VM on, RW=1 (AArch64 EL1 guest). VTCR: 40b IPA, 4K, SL0=1
-       (start L1; SL0=2/L0 requires 44b PA per ARM S2InvalidSL — QEMU enforces it).
-       VTTBR therefore points at the L1 table (s2_l1a) directly. */
     __asm__ volatile("msr VTCR_EL2, %0"::"r"(0x223558ULL));
-    __asm__ volatile("msr VTTBR_EL2, %0"::"r"(pa(s2_l1a)));
+    __asm__ volatile("msr VTTBR_EL2, %0"::"r"(s2_guard_vttbr(S2_DOM_GUEST)));
     __asm__ volatile("msr HCR_EL2, %0"::"r"(0x80000001ULL)); /* RW | VM */
     __asm__ volatile("msr CPTR_EL2, %0"::"r"(0ULL));
     __asm__ volatile("isb");
 
-    /* Guest entry state: EL1h, SP_EL1 = guest stack, ELR = payload. */
-    MSR_SP_EL1(0x43000000ULL);
+    /* Guest entry state: EL1h, SP_EL1 = guest stack top, ELR = payload. */
+    MSR_SP_EL1(S2_GUEST_STACK_TOP);
     MSR_SPSR_EL2(0x3C5ULL); /* EL1h + DAIF masked */
     MSR_ELR_EL2((uint64_t)(uintptr_t)&guest_entry);
     __asm__ volatile("dsb sy; isb");

@@ -34,6 +34,18 @@
                                       3 verify_fail, 4 timeout_relock, 5 lock),
                                       aux = argument (version / timeout).
                                       Untimed; never counted as AI trap features. */
+#define RING_TYPE_MPU_REQUEST   9u /* EL2 guarded memory request accepted
+                                      (query/seal_rx/unseal_rw):
+                                      reason = op (0 query, 1 seal_rx,
+                                      2 unseal_rw),
+                                      gpa = requested IPA,
+                                      aux = SPTM generation after request. */
+#define RING_TYPE_MPU_DENIED    10u /* EL2 guarded memory request denied:
+                                      reason = positive denial status
+                                      (1 domain, 2 op, 3 align, 4 window,
+                                      5 map, 6 state, 7 generation, 8 update),
+                                      gpa = requested IPA,
+                                      aux = (op << 32) | expected_gen. */
 
 struct trap_record {
     uint32_t type;        /* RING_TYPE_* */

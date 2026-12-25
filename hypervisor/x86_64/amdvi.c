@@ -76,6 +76,7 @@ struct amdvi_dev {
     uint8_t state;
     uint8_t blocked;
     uint8_t granted;
+    uint8_t revoke_failed;
     uint8_t grant_page;
     uint64_t grant_iova;
     uint64_t grant_pa;
@@ -112,6 +113,12 @@ static void mmio_w64(uint32_t off, uint64_t v)
     *(volatile uint64_t *)(amdvi_base + off) = v;
 }
 static uint64_t pa_of(const void *p) { return (uint64_t)(uintptr_t)p; }
+/* SPTM device owner id for a slot: distinct from the legacy sentinel and
+ * from every possible device/slot value (< 0xFFFF). */
+static uint32_t amdvi_dma_owner(int slot)
+{
+    return 0x100u + (uint32_t)slot;
+}
 static void zero_mem(void *p, uint64_t n)
 {
     uint8_t *b = (uint8_t *)p;
@@ -382,6 +389,7 @@ static int amdvi_dev_alloc(uint16_t bdf)
         d->state = AMDVI_DEV_STAGING;
         d->blocked = 0;
         d->granted = 0;
+        d->revoke_failed = 0;
         d->grant_page = 0;
         d->grant_iova = AMDVI_IOVA_BASE + (uint64_t)s * AMDVI_IOVA_STRIDE;
         d->grant_pa = AMDVI_GRANT_PA_BASE + (uint64_t)s * AMDVI_PAGE_SIZE;
@@ -451,15 +459,35 @@ int amdvi_grant_page(int slot, uint32_t page_idx, uint64_t pa)
     if (page_idx >= 512u || (pa & 0xFFFULL) || pa >= SPTM_MAX_PHYS) return -1;
     if (amdvi_ensure_chain(d) != 0) return -1;
     if (d->l0[page_idx] != 0) return -1; /* already granted */
-    if (sptm_dma_allow(pa, AMDVI_PAGE_SIZE) != 0) return -1;
+    uint32_t owner = amdvi_dma_owner(slot);
+    if (sptm_dma_allow_device(pa, AMDVI_PAGE_SIZE, owner) != 0) return -1;
+    /* Verify the single-device SPTM grant before installing the IOMMU leaf. */
+    if (sptm_dma_owner_of(pa) != owner || sptm_check_dma(pa, owner) != 0) {
+        serial_print_hex("[FAIL] AMD-Vi SPTM grant owner mismatch pa=", pa);
+        serial_print_hex(" owner=", owner);
+        serial_puts("\n");
+        if (sptm_dma_revoke_device(pa, AMDVI_PAGE_SIZE, owner) != 0) {
+            serial_print_hex("[FAIL] AMD-Vi SPTM rollback revoke failed pa=", pa);
+            serial_puts("\n");
+        }
+        return -1;
+    }
     d->l0[page_idx] = (pa & AMDVI_PA_MASK) | AMDVI_PTE_RW; /* 4 KiB leaf, NextLevel=0 */
     mfence();
     if (amdvi_cmd_inval_domain(d->domid) != 0) {
         d->l0[page_idx] = 0;
-        sptm_dma_revoke(pa, AMDVI_PAGE_SIZE);
+        mfence();
+        int rrc = sptm_dma_revoke_device(pa, AMDVI_PAGE_SIZE, owner);
+        if (rrc != 0) {
+            serial_print_hex("[FAIL] AMD-Vi rollback SPTM revoke failed pa=", pa);
+            serial_print_hex(" owner=", owner);
+            serial_puts("\n");
+            d->revoke_failed = 1;
+        }
         return -1;
     }
     d->granted = 1;
+    d->revoke_failed = 0;
     d->grant_page = (uint8_t)page_idx;
     d->grant_pa = pa;
     d->grant_iova = AMDVI_IOVA_BASE + (uint64_t)slot * AMDVI_IOVA_STRIDE +
@@ -469,15 +497,28 @@ int amdvi_grant_page(int slot, uint32_t page_idx, uint64_t pa)
     return 0;
 }
 
-static void amdvi_revoke(int slot)
+static int amdvi_revoke(int slot)
 {
     struct amdvi_dev *d = &amdvi_devs[slot];
-    if (!d->granted) return;
+    if (!d->granted) return 0;
+    uint32_t owner = amdvi_dma_owner(slot);
     d->l0[d->grant_page] = 0;
     mfence();
-    sptm_dma_revoke(d->grant_pa, AMDVI_PAGE_SIZE);
+    int rrc = sptm_dma_revoke_device(d->grant_pa, AMDVI_PAGE_SIZE, owner);
+    if (rrc != 0) {
+        serial_print_hex("[FAIL] AMD-Vi SPTM revoke failed bdf=", d->bdf);
+        serial_print_hex(" pa=", d->grant_pa);
+        serial_print_hex(" owner=", owner);
+        serial_puts("\n");
+    }
     d->granted = 0;
-    amdvi_cmd_inval_domain(d->domid);
+    d->revoke_failed = (rrc != 0) ? 1 : 0;
+    if (amdvi_cmd_inval_domain(d->domid) != 0) {
+        serial_print_hex("[FAIL] AMD-Vi revoke invalidation failed bdf=", d->bdf);
+        serial_puts("\n");
+        return -1;
+    }
+    return rrc;
 }
 
 static uint16_t amdvi_block(int slot)
@@ -522,15 +563,25 @@ int amdvi_tick(void)
         uint32_t elapsed = (now - d->grant_start_tick) & 0xFFFFFFu;
         if (elapsed < d->grant_ttl_ticks) continue;
         uint64_t pa = d->grant_pa;
-        amdvi_revoke(s);
+        int rrc = amdvi_revoke(s);
         uint16_t cmd = amdvi_block(s);
         d->state = AMDVI_DEV_EXPIRED;
-        serial_print_hex("[PASS] AMD-Vi grant expired bdf=", d->bdf);
-        serial_print_hex(" domid=", d->domid);
-        serial_print_hex(" elapsed_ticks=", elapsed);
-        serial_print_hex(" pci_cmd=", cmd);
-        serial_print_hex(" sptm=", (uint64_t)sptm_state_of(pa));
-        serial_puts(" (revoked+blocked)\n");
+        if (rrc == 0) {
+            serial_print_hex("[PASS] AMD-Vi grant expired bdf=", d->bdf);
+            serial_print_hex(" domid=", d->domid);
+            serial_print_hex(" elapsed_ticks=", elapsed);
+            serial_print_hex(" pci_cmd=", cmd);
+            serial_print_hex(" sptm=", (uint64_t)sptm_state_of(pa));
+            serial_print_hex(" sptm_owner=", sptm_dma_owner_of(pa));
+            serial_puts(" (revoked+blocked)\n");
+        } else {
+            serial_print_hex("[FAIL] AMD-Vi grant expiry revoke failed bdf=", d->bdf);
+            serial_print_hex(" domid=", d->domid);
+            serial_print_hex(" elapsed_ticks=", elapsed);
+            serial_print_hex(" pci_cmd=", cmd);
+            serial_print_hex(" sptm=", (uint64_t)sptm_state_of(pa));
+            serial_puts(" (blocked, revoke error)\n");
+        }
         hv_ring_push(RING_TYPE_DMA_GRANT_EXPIRED, (uint64_t)s, d->bdf, elapsed, 0);
         expired++;
     }
@@ -570,9 +621,10 @@ int amdvi_verify_expiry(void)
     for (int s = 0; s < AMDVI_MAX_DEVICES; s++) {
         struct amdvi_dev *d = &amdvi_devs[s];
         if (d->state != AMDVI_DEV_EXPIRED) continue;
-        if (!d->granted) revoked++;
+        if (!d->granted && !d->revoke_failed) revoked++;
         if (d->blocked) blocked++;
-        if (sptm_state_of(d->grant_pa) == SPTM_GUEST_DATA) restored++;
+        if (sptm_state_of(d->grant_pa) == SPTM_GUEST_DATA &&
+            sptm_dma_owner_of(d->grant_pa) == 0) restored++;
     }
     if (expired == allowed && revoked == allowed && blocked == allowed && restored == allowed) {
         serial_print_hex("[PASS] AMD-Vi grant expiry verified: allowed=", (uint64_t)allowed);
@@ -623,11 +675,14 @@ int amdvi_apply_verdicts(const void *ring_page)
             uint64_t iova = d->grant_iova;
             uint64_t gpa = d->grant_pa;
             enum sptm_state st = sptm_state_of(gpa);
+            uint32_t owner = amdvi_dma_owner(slot);
+            int sptm_ok = (sptm_dma_owner_of(gpa) == owner) &&
+                          (sptm_check_dma(gpa, owner) == 0);
             int others_zero = 1;
             for (int e = 1; e < 512; e++) if (d->l0[e] != 0) { others_zero = 0; break; }
             uint64_t leaf_ok = d->l0[0] == ((gpa & AMDVI_PA_MASK) | AMDVI_PTE_RW);
             int ok = (rc == 0) && dte_ok && leaf_ok && others_zero &&
-                     (st == SPTM_DMA_ALLOWED) && d->granted;
+                     (st == SPTM_DMA_ALLOWED) && sptm_ok && d->granted;
             d->state = ok ? AMDVI_DEV_ALLOWED : AMDVI_DEV_STAGING;
             serial_puts(ok ? "[PASS] AMD-Vi allow " : "[FAIL] AMD-Vi allow ");
             serial_print_hex("bdf=", bdf);
@@ -644,7 +699,8 @@ int amdvi_apply_verdicts(const void *ring_page)
         } else {
             int cmd_ret = amdvi_quarantine_device(slot);
             uint16_t cmd = (uint16_t)cmd_ret;
-            int ok = dte_ok && (d->l0[0] == 0) && !d->granted && ((cmd & 7u) == 0);
+            int ok = dte_ok && (d->l0[0] == 0) && !d->granted && !d->revoke_failed &&
+                     ((cmd & 7u) == 0);
             serial_puts(ok ? "[PASS] AMD-Vi quarantine " : "[FAIL] AMD-Vi quarantine ");
             serial_print_hex("bdf=", bdf);
             serial_print_hex(" class=", cls);
@@ -714,13 +770,20 @@ int amdvi_poll_faults(void)
         if (code == 2) { /* IOPF: I/O page fault */
             if (slot >= 0) {
                 struct amdvi_dev *d = &amdvi_devs[slot];
-                amdvi_revoke(slot);
+                int rrc = amdvi_revoke(slot);
                 uint16_t cmd = amdvi_block(slot);
                 d->state = AMDVI_DEV_BLOCKED;
-                serial_print_hex("[PASS] AMD-Vi fault handled: revoked+blocked bdf=", devid);
-                serial_print_hex(" domid=", d->domid);
-                serial_print_hex(" pci_cmd=", cmd);
-                serial_puts("\n");
+                if (rrc == 0) {
+                    serial_print_hex("[PASS] AMD-Vi fault handled: revoked+blocked bdf=", devid);
+                    serial_print_hex(" domid=", d->domid);
+                    serial_print_hex(" pci_cmd=", cmd);
+                    serial_puts("\n");
+                } else {
+                    serial_print_hex("[FAIL] AMD-Vi fault blocked but SPTM revoke failed bdf=", devid);
+                    serial_print_hex(" domid=", d->domid);
+                    serial_print_hex(" pci_cmd=", cmd);
+                    serial_puts("\n");
+                }
             } else {
                 uint8_t bus = (uint8_t)(devid >> 8), devfn = (uint8_t)(devid & 0xFF);
                 uint16_t cmd = pci_block_device(bus, devfn);
@@ -733,12 +796,18 @@ int amdvi_poll_faults(void)
             handled++;
         } else {
             if (code == 1 && slot >= 0) { /* illegal device table entry */
-                amdvi_revoke(slot);
+                int rrc = amdvi_revoke(slot);
                 uint16_t cmd = amdvi_block(slot);
                 amdvi_devs[slot].state = AMDVI_DEV_BLOCKED;
-                serial_print_hex("[PASS] AMD-Vi illegal-DTE event: blocked bdf=", devid);
-                serial_print_hex(" pci_cmd=", cmd);
-                serial_puts("\n");
+                if (rrc == 0) {
+                    serial_print_hex("[PASS] AMD-Vi illegal-DTE event: blocked bdf=", devid);
+                    serial_print_hex(" pci_cmd=", cmd);
+                    serial_puts("\n");
+                } else {
+                    serial_print_hex("[FAIL] AMD-Vi illegal-DTE blocked but SPTM revoke failed bdf=", devid);
+                    serial_print_hex(" pci_cmd=", cmd);
+                    serial_puts("\n");
+                }
             }
             hv_ring_push(RING_TYPE_DMA_FAULT, code, iova,
                          (uint64_t)devid | (is_read ? 0x10000ULL : 0), 0);

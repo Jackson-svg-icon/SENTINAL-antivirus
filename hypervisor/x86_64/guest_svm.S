@@ -2,7 +2,7 @@
  * guest CR3 identity tables loaded by HV, but guest executes via NPT).
  * Self-contained: COM1 print, VMMCALL, WRMSR LSTAR trap, WRMSR EFER trap,
  * CR0/CR4 write tamper traps, write to RX code page (NPF write), write to the
- * Dom0 guest PD page 0x832000 (SPTM v2 NPT R-only PT -> NPF write), read of
+ * Dom0 guest PD page 0x832000 (SPTM v3 NPT R-only PT -> NPF write), read of
  * Dom1 AI-private ring GPA 0x870000 (Dom0 NPT hidden -> NPF read), read of HV
  * RAM 0x100000 (NPF read, stops guest). SVM VMMCALL = 0F 01 D9. */
     .section .guest, "ax"
@@ -35,7 +35,7 @@ guest_entry:
     mov %rax, %cr4
     movabs $0x800000, %rax
     movb $0x90, (%rax)
-    /* SPTM v2: tamper with the Dom0 guest PD page (NPT R-only -> NPF write).
+    /* SPTM v3: tamper with the Dom0 guest PD page (NPT R-only -> NPF write).
        Write the same low byte (0x63) that is already there so a TCG-compat
        NPT (PT pages NPT-RW, see svm.c) leaves the tables intact; real
        hardware traps the store before it lands. */
@@ -45,7 +45,7 @@ guest_entry:
        0x8B0000, SPTM GUEST_CODE / NPT R+X) -> real NPF write violation. */
     movabs $0x8B0000, %rax
     movb $0xCC, (%rax)
-    /* SPTM v2: read Dom1 AI-private ring GPA (unmapped in Dom0 NPT -> NPF read). */
+    /* SPTM v3: read Dom1 AI-private ring GPA (unmapped in Dom0 NPT -> NPF read). */
     movabs $0x870000, %rax
     mov (%rax), %rax
     movabs $0x100000, %rax
@@ -90,7 +90,7 @@ guest_msg:
 guest_fail:
     .asciz "[GUEST-FAIL] hypervisor RAM read unexpectedly succeeded\n"
 
-/* SPTM v2 live PT-write probe: 32-bit protected-mode guest with paging OFF
+/* SPTM v3 live PT-write probe: 32-bit protected-mode guest with paging OFF
  * (CR0.PG=0, EFER.LME=0, CS selector 0x18 = 32-bit code descriptor).
  * QEMU TCG's paged guest walker probes every guest PTE with write access
  * through NPT, so a paged guest cannot run with R-only NPT PT pages under

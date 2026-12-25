@@ -430,12 +430,14 @@ int svm_dispatch(uint64_t guest_rcx)
             serial_puts("[PASS] NPF write violation trapped (guest page table R-only in NPT)\n");
             serial_print_hex("  gpa=", gpa); serial_puts("\n");
             struct sptm_pt_check chk;
-            int rc = sptm_validate_guest_pt(GUEST_PML4_GPA, pa(npt_root), 0, 0, &chk);
-            if (rc == 0 && chk.violations == 0 && chk.leaves == 0xF00ULL &&
-                chk.mapped == 0x7A2ULL && chk.dead == 0x75EULL)
-                serial_puts("[PASS] SPTM v2 post-trap validator: Dom0 tables unchanged (leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)\n");
+            int rc = sptm_validate_guest_pt_ex(GUEST_PML4_GPA, pa(npt_root), 0, 0,
+                                               GUEST_PML4_GPA,
+                                               GUEST_PT_END_GPA - GUEST_PML4_GPA, &chk);
+            if (rc == 0 && chk.violations == 0 && chk.tables == 11ULL &&
+                chk.leaves == 0xF00ULL && chk.mapped == 0x7A2ULL && chk.dead == 0x75EULL)
+                serial_puts("[PASS] SPTM v3 post-trap validator: Dom0 tables unchanged (tables=0xb leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)\n");
             else
-                serial_puts("[FAIL] SPTM v2 post-trap validator: Dom0 tables changed\n");
+                serial_puts("[FAIL] SPTM v3 post-trap validator: Dom0 tables changed\n");
             if (current_domain == 2) ptprobe_trapped = 1;
             svm_advance_rip(0);
             return 0;
@@ -514,7 +516,7 @@ void svm_main(uint64_t cr0_adj, uint64_t cr4_adj)
 
     serial_puts("[PASS] NPT built (HV RAM unmapped, payload R+X, PT pages R-only NX)\n");
     if (guestmem_validator_selftest(pa(npt_root), pa(dom1_npt_root), 0) != 0) {
-        serial_puts("[FAIL] SPTM v2 validator self-test (NPT)\n");
+        serial_puts("[FAIL] SPTM v3 validator self-test (NPT)\n");
         hang_forever();
     }
 
@@ -546,7 +548,7 @@ void svm_main(uint64_t cr0_adj, uint64_t cr4_adj)
     serial_puts("[PASS] VMRUN launching Dom0 guest (NPT isolation active)\n");
     svm_launch_loop();
 
-    /* SPTM v2 live PT-write trap probe, run after Dom0 so the Dom0 trap-burst
+    /* SPTM v3 live PT-write trap probe, run after Dom0 so the Dom0 trap-burst
        timing window stays intact and the probe's real NPF write trap is the
        final (17th) ring record. On TCG, re-tighten Dom0's PT leaves to strict
        R-only NX first; the probe VMCB (ASID 2, tlb_ctl=1) flushes stale TLB
@@ -564,9 +566,9 @@ void svm_main(uint64_t cr0_adj, uint64_t cr4_adj)
     serial_puts("[PASS] VMRUN launching 32-bit paging-off PT-write probe guest (strict R-only NPT PT)\n");
     svm_launch_loop();
     if (ptprobe_trapped && ptprobe_done)
-        serial_puts("[PASS] SPTM v2 live PT-write trap verified (GUEST_PT page R-only in NPT, tables unchanged)\n");
+        serial_puts("[PASS] SPTM v3 live PT-write trap verified (GUEST_PT page R-only in NPT, tables unchanged)\n");
     else
-        serial_puts("[FAIL] SPTM v2 live PT-write trap not verified\n");
+        serial_puts("[FAIL] SPTM v3 live PT-write trap not verified\n");
 
     hv_telemetry_finalize();
     serial_puts("[SENTINEL] launching Dom1 watchdog (SVM)...\n");

@@ -58,6 +58,7 @@ struct vtd_dev {
     uint8_t state;
     uint8_t blocked;
     uint8_t granted;
+    uint8_t revoke_failed;
     uint8_t grant_page;
     uint64_t grant_iova;
     uint64_t grant_pa;
@@ -85,6 +86,12 @@ static uint64_t mmio_r64(uint32_t off){ return *(volatile uint64_t *)(vtd_base +
 static void mmio_w64(uint32_t off, uint64_t v){ *(volatile uint64_t *)(vtd_base + off) = v; }
 
 static uint64_t pa_of(const void *p){ return (uint64_t)(uintptr_t)p; }
+/* SPTM device owner id for a slot: distinct from the legacy sentinel and
+ * from every possible device/slot value (< 0xFFFF). */
+static uint32_t vtd_dma_owner(int slot)
+{
+    return 0x200u + (uint32_t)slot;
+}
 
 static uint32_t vtd_pm_now(void)
 {
@@ -199,6 +206,7 @@ static int vtd_dev_alloc(uint16_t bdf)
         d->state = VTD_DEV_STAGING;
         d->blocked = 0;
         d->granted = 0;
+        d->revoke_failed = 0;
         d->grant_page = 0;
         d->grant_iova = VTD_IOVA_BASE + (uint64_t)s * VTD_IOVA_STRIDE;
         d->grant_pa = VTD_GRANT_PA_BASE + (uint64_t)s * VTD_PAGE_SIZE;
@@ -267,9 +275,22 @@ static int vtd_grant_page(int slot, uint32_t page_idx, uint64_t pa)
     if (page_idx >= 512 || (pa & 0xFFFULL) || pa >= SPTM_MAX_PHYS) return -1;
     if (vtd_s2_ensure(d) != 0) return -1;
     if (d->pt[page_idx] != 0) return -1; /* already granted */
-    if (sptm_dma_allow(pa, VTD_PAGE_SIZE) != 0) return -1;
+    uint32_t owner = vtd_dma_owner(slot);
+    if (sptm_dma_allow_device(pa, VTD_PAGE_SIZE, owner) != 0) return -1;
+    /* Verify the single-device SPTM grant before installing the IOMMU leaf. */
+    if (sptm_dma_owner_of(pa) != owner || sptm_check_dma(pa, owner) != 0) {
+        serial_print_hex("[FAIL] VT-d SPTM grant owner mismatch pa=", pa);
+        serial_print_hex(" owner=", owner);
+        serial_puts("\n");
+        if (sptm_dma_revoke_device(pa, VTD_PAGE_SIZE, owner) != 0) {
+            serial_print_hex("[FAIL] VT-d SPTM rollback revoke failed pa=", pa);
+            serial_puts("\n");
+        }
+        return -1;
+    }
     d->pt[page_idx] = (pa & ~0xFFFULL) | 3ULL; /* R|W, 4 KiB */
     d->granted = 1;
+    d->revoke_failed = 0;
     d->grant_page = (uint8_t)page_idx;
     d->grant_pa = pa;
     d->grant_iova = VTD_IOVA_BASE + (uint64_t)slot * VTD_IOVA_STRIDE +
@@ -281,15 +302,24 @@ static int vtd_grant_page(int slot, uint32_t page_idx, uint64_t pa)
     return 0;
 }
 
-static void vtd_revoke(int slot)
+static int vtd_revoke(int slot)
 {
     struct vtd_dev *d = &vtd_devs[slot];
-    if (!d->granted) return;
+    if (!d->granted) return 0;
+    uint32_t owner = vtd_dma_owner(slot);
     d->pt[d->grant_page] = 0;
-    sptm_dma_revoke(d->grant_pa, VTD_PAGE_SIZE);
+    int rrc = sptm_dma_revoke_device(d->grant_pa, VTD_PAGE_SIZE, owner);
+    if (rrc != 0) {
+        serial_print_hex("[FAIL] VT-d SPTM revoke failed bdf=", d->bdf);
+        serial_print_hex(" pa=", d->grant_pa);
+        serial_print_hex(" owner=", owner);
+        serial_puts("\n");
+    }
     d->granted = 0;
+    d->revoke_failed = (rrc != 0) ? 1 : 0;
     uint8_t bus = (uint8_t)(d->bdf >> 8), devfn = (uint8_t)(d->bdf & 0xFF);
     vtd_flush_device(bus, devfn, d->did);
+    return rrc;
 }
 
 static uint16_t vtd_block(int slot)
@@ -331,15 +361,25 @@ int vtd_tick(void)
         uint32_t elapsed = (now - d->grant_start_tick) & 0xFFFFFFu;
         if (elapsed < d->grant_ttl_ticks) continue;
         uint64_t pa = d->grant_pa;
-        vtd_revoke(s);
+        int rrc = vtd_revoke(s);
         uint16_t cmd = vtd_block(s);
         d->state = VTD_DEV_EXPIRED;
-        serial_print_hex("[PASS] VT-d grant expired bdf=", d->bdf);
-        serial_print_hex(" did=", d->did);
-        serial_print_hex(" elapsed_ticks=", elapsed);
-        serial_print_hex(" pci_cmd=", cmd);
-        serial_print_hex(" sptm=", (uint64_t)sptm_state_of(pa));
-        serial_puts(" (revoked+blocked)\n");
+        if (rrc == 0) {
+            serial_print_hex("[PASS] VT-d grant expired bdf=", d->bdf);
+            serial_print_hex(" did=", d->did);
+            serial_print_hex(" elapsed_ticks=", elapsed);
+            serial_print_hex(" pci_cmd=", cmd);
+            serial_print_hex(" sptm=", (uint64_t)sptm_state_of(pa));
+            serial_print_hex(" sptm_owner=", sptm_dma_owner_of(pa));
+            serial_puts(" (revoked+blocked)\n");
+        } else {
+            serial_print_hex("[FAIL] VT-d grant expiry revoke failed bdf=", d->bdf);
+            serial_print_hex(" did=", d->did);
+            serial_print_hex(" elapsed_ticks=", elapsed);
+            serial_print_hex(" pci_cmd=", cmd);
+            serial_print_hex(" sptm=", (uint64_t)sptm_state_of(pa));
+            serial_puts(" (blocked, revoke error)\n");
+        }
         hv_ring_push(RING_TYPE_DMA_GRANT_EXPIRED, (uint64_t)s, d->bdf, elapsed, 0);
         expired++;
     }
@@ -350,28 +390,39 @@ int vtd_verify_expiry(void)
 {
     if (!vtd_ready || !vtd_pm_port) return 0;
     int allowed = 0;
-    uint32_t earliest = 0, ttl = 0;
     for (int s = 0; s < VTD_MAX_DEVICES; s++) {
         struct vtd_dev *d = &vtd_devs[s];
-        if (d->state == VTD_DEV_ALLOWED && d->granted) {
-            if (!allowed) { earliest = d->grant_start_tick; ttl = d->grant_ttl_ticks; }
-            allowed++;
-        }
+        if (d->state == VTD_DEV_ALLOWED && d->granted) allowed++;
     }
     if (!allowed) return 0;
-    uint32_t target = ttl + (uint32_t)(VTD_PM_HZ / 20); /* +50 ms margin */
-    for (uint64_t spin = 0; spin < 200000000ULL; spin++) {
-        uint32_t now = acpi_pm_timer_read(vtd_pm_port);
-        if (((now - earliest) & 0xFFFFFFu) >= target) break;
+    /* Grants are created sequentially, so their start ticks differ. Poll and
+     * call vtd_tick() until every allowed grant has reached its own TTL;
+     * bounded by 3x TTL + 1 s on the 24-bit ACPI PM timer. */
+    int expired = 0;
+    uint32_t start = vtd_pm_now();
+    uint32_t deadline = 3u * VTD_GRANT_TTL_TICKS + VTD_PM_HZ;
+    for (;;) {
+        expired += vtd_tick();
+        int still = 0;
+        for (int s = 0; s < VTD_MAX_DEVICES; s++) {
+            struct vtd_dev *d = &vtd_devs[s];
+            if (d->state == VTD_DEV_ALLOWED && d->granted) still++;
+        }
+        if (!still) break;
+        if (((vtd_pm_now() - start) & 0xFFFFFFu) >= deadline) {
+            serial_print_hex("[FAIL] VT-d grant expiry timeout, still_allowed=", (uint64_t)still);
+            serial_puts("\n");
+            break;
+        }
     }
-    int expired = vtd_tick();
     int revoked = 0, blocked = 0, restored = 0;
     for (int s = 0; s < VTD_MAX_DEVICES; s++) {
         struct vtd_dev *d = &vtd_devs[s];
         if (d->state != VTD_DEV_EXPIRED) continue;
-        if (!d->granted) revoked++;
+        if (!d->granted && !d->revoke_failed) revoked++;
         if (d->blocked) blocked++;
-        if (sptm_state_of(d->grant_pa) == SPTM_GUEST_DATA) restored++;
+        if (sptm_state_of(d->grant_pa) == SPTM_GUEST_DATA &&
+            sptm_dma_owner_of(d->grant_pa) == 0) restored++;
     }
     if (expired == allowed && revoked == allowed && blocked == allowed && restored == allowed) {
         serial_print_hex("[PASS] VT-d grant expiry verified: allowed=", (uint64_t)allowed);
@@ -419,8 +470,11 @@ int vtd_apply_verdicts(const void *ring_page)
             uint64_t iova = d->grant_iova;
             uint64_t gpa = d->grant_pa;
             enum sptm_state st = sptm_state_of(gpa);
+            uint32_t owner = vtd_dma_owner(slot);
+            int sptm_ok = (sptm_dma_owner_of(gpa) == owner) &&
+                          (sptm_check_dma(gpa, owner) == 0);
             int ok = (rc == 0) && ctx_ok && (d->pt[0] == (gpa | 3ULL)) &&
-                     (d->pt[1] == 0) && (st == SPTM_DMA_ALLOWED) && d->granted;
+                     (d->pt[1] == 0) && (st == SPTM_DMA_ALLOWED) && sptm_ok && d->granted;
             d->state = ok ? VTD_DEV_ALLOWED : VTD_DEV_STAGING;
             serial_puts(ok ? "[PASS] IOMMU allow " : "[FAIL] IOMMU allow ");
             serial_print_hex("bdf=", bdf);
@@ -438,7 +492,8 @@ int vtd_apply_verdicts(const void *ring_page)
             vtd_revoke(slot); /* keep staging: no grants remain */
             uint16_t cmd = vtd_block(slot);
             d->state = VTD_DEV_BLOCKED;
-            int ok = ctx_ok && (d->pt[0] == 0) && !d->granted && ((cmd & 7u) == 0);
+            int ok = ctx_ok && (d->pt[0] == 0) && !d->granted && !d->revoke_failed &&
+                     ((cmd & 7u) == 0);
             serial_puts(ok ? "[PASS] IOMMU quarantine " : "[FAIL] IOMMU quarantine ");
             serial_print_hex("bdf=", bdf);
             serial_print_hex(" class=", cls);
@@ -512,12 +567,18 @@ int vtd_poll_faults(void)
         int slot = vtd_dev_find(sid);
         if (slot >= 0) {
             struct vtd_dev *d = &vtd_devs[slot];
-            vtd_revoke(slot);
+            int rrc = vtd_revoke(slot);
             uint16_t cmd = vtd_block(slot);
             d->state = VTD_DEV_BLOCKED;
-            serial_print_hex("[PASS] VT-d fault handled: revoked+blocked bdf=", sid);
-            serial_print_hex(" pci_cmd=", cmd);
-            serial_puts("\n");
+            if (rrc == 0) {
+                serial_print_hex("[PASS] VT-d fault handled: revoked+blocked bdf=", sid);
+                serial_print_hex(" pci_cmd=", cmd);
+                serial_puts("\n");
+            } else {
+                serial_print_hex("[FAIL] VT-d fault blocked but SPTM revoke failed bdf=", sid);
+                serial_print_hex(" pci_cmd=", cmd);
+                serial_puts("\n");
+            }
         } else {
             serial_print_hex("[VTD] fault from unstaged SID=", sid);
             serial_puts(" (default-deny, nothing to revoke)\n");

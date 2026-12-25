@@ -20,7 +20,7 @@ guest_entry:
     /* Milestone 2b: attempt write to own RX-locked code page (EPT violation). */
     movabs $0x800000, %rax
     movb $0x90, (%rax)
-    /* SPTM v2: write to Dom0 guest PD page 0x832000 (EPT R-only -> violation).
+    /* SPTM v3: write to Dom0 guest PD page 0x832000 (EPT R-only -> violation).
        Same value as the existing low byte so a missed trap cannot corrupt. */
     movabs $0x832000, %rax
     movb $0x63, (%rax)
@@ -28,7 +28,7 @@ guest_entry:
        0x8B0000, SPTM GUEST_CODE / EPT R+X) -> real EPT write violation. */
     movabs $0x8B0000, %rax
     movb $0xCC, (%rax)
-    /* SPTM v2: read Dom1 AI-private ring GPA 0x870000 (unmapped in Dom0 EPT). */
+    /* SPTM v3: read Dom1 AI-private ring GPA 0x870000 (unmapped in Dom0 EPT). */
     movabs $0x870000, %rax
     mov (%rax), %rax
     /* Host advanced RIP past the trapped instructions; read hypervisor RAM. */
@@ -76,7 +76,7 @@ guest_msg:
 guest_fail:
     .asciz "[GUEST-FAIL] hypervisor RAM read unexpectedly succeeded\n"
 
-/* SPTM v2 PT-write probe guest (32-bit protected mode, paging off). Used by
+/* SPTM v3 PT-write probe guest (32-bit protected mode, paging off). Used by
  * the SVM path (svm.c) on QEMU TCG; defined here too so the Intel link has
  * the symbol (the Intel VMX path never launches it: TCG cannot run VMX). */
     .code32

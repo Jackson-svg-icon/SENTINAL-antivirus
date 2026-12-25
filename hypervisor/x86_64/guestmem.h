@@ -5,7 +5,7 @@
  * so anything the guest MMU or CPU reads (page tables, GDT, IDT) lives in the
  * guest data window [8 MiB + 64 KiB, 16 MiB).
  *
- * SPTM v2: 4 KiB guest page tables (identity map [0x100000, 0x1000000), low
+ * SPTM v3: 4 KiB guest page tables (identity map [0x100000, 0x1000000), low
  * 1 MiB non-present). Dom0 owns 0x830000..0x83B000 (11 GUEST_PT pages); Dom1
  * owns 0x8C0000..0x8CB000 (11 GUEST_PT pages). Dom1-private GPA ranges are
  * unmapped in Dom0's NPT/EPT and mapped only in Dom1's second-level tables. */

@@ -383,7 +383,7 @@ static uint64_t make_desc(uint32_t base, uint32_t limit, uint8_t access, uint8_t
     return d;
 }
 
-/* SPTM v2: 4 KiB guest page tables (identity map [0x100000, 0x1000000), low
+/* SPTM v3: 4 KiB guest page tables (identity map [0x100000, 0x1000000), low
  * 1 MiB non-present) for Dom0 and Dom1 at fixed GPAs. Leaf PTE = P|RW|A|D
  * (A/D pre-set so the guest MMU never writes A/D through the R-only PT NPT
  * mapping); code leaves NX=0, data/PT leaves NX=1. Guest RW=1 on code and PT
@@ -435,7 +435,7 @@ void build_guest_tables(void){
     memset((void*)(uintptr_t)DOM1_IDT_GPA,0,4096);
 }
 
-/* SPTM v2 ownership map. HV RAM [1..8 MiB) is HV_PRIVATE with the trap-ring
+/* SPTM v3 ownership map. HV RAM [1..8 MiB) is HV_PRIVATE with the trap-ring
  * frame carved out as AI_PRIVATE (set HV_PRIVATE before/after the ring frame:
  * locked states cannot be overwritten). Dom0: code GUEST_CODE, data GUEST_DATA,
  * 11 page-table pages GUEST_PT. Dom1: ring GPA window + code + GDT/IDT + stack
@@ -468,11 +468,14 @@ void guestmem_mark_sptm(uint64_t ring_pa)
 
 static int selftest_expect_reject(const char *label, uint64_t guest_root,
                                   uint64_t l2_root, int domain, int is_ept,
-                                  uint64_t expect_gva)
+                                  uint64_t pt_win_base, uint64_t pt_win_len,
+                                  uint64_t expect_gva, uint64_t expect_code)
 {
     struct sptm_pt_check c;
-    int rc = sptm_validate_guest_pt(guest_root, l2_root, domain, is_ept, &c);
-    if (rc != 0 && c.violations > 0 && c.err_gva == expect_gva) {
+    int rc = sptm_validate_guest_pt_ex(guest_root, l2_root, domain, is_ept,
+                                       pt_win_base, pt_win_len, &c);
+    if (rc != 0 && c.violations > 0 && c.err_gva == expect_gva &&
+        c.err_code == expect_code) {
         serial_puts("[PASS] SPTM validator rejects "); serial_puts(label);
         serial_print_hex(" err_gva=", c.err_gva);
         serial_print_hex(" err_code=", c.err_code);
@@ -484,19 +487,25 @@ static int selftest_expect_reject(const char *label, uint64_t guest_root,
     serial_print_hex(" violations=", c.violations);
     serial_print_hex(" err_gva=", c.err_gva);
     serial_print_hex(" err_code=", c.err_code);
+    serial_print_hex(" expect_code=", expect_code);
     serial_puts("\n");
     return 0;
 }
 
 static int selftest_expect_live(const char *label, uint64_t guest_root,
                                 uint64_t l2_root, int domain, int is_ept,
-                                uint64_t exp_leaves, uint64_t exp_mapped, uint64_t exp_dead)
+                                uint64_t pt_win_base, uint64_t pt_win_len,
+                                uint64_t exp_leaves, uint64_t exp_mapped,
+                                uint64_t exp_dead, uint64_t exp_tables)
 {
     struct sptm_pt_check c;
-    int rc = sptm_validate_guest_pt(guest_root, l2_root, domain, is_ept, &c);
+    int rc = sptm_validate_guest_pt_ex(guest_root, l2_root, domain, is_ept,
+                                       pt_win_base, pt_win_len, &c);
     if (rc == 0 && c.violations == 0 && c.leaves == exp_leaves &&
-        c.mapped == exp_mapped && c.dead == exp_dead) {
+        c.mapped == exp_mapped && c.dead == exp_dead &&
+        c.tables == exp_tables) {
         serial_puts("[PASS] SPTM validator "); serial_puts(label);
+        serial_print_hex(" tables=", c.tables);
         serial_print_hex(" leaves=", c.leaves);
         serial_print_hex(" mapped=", c.mapped);
         serial_print_hex(" dead=", c.dead);
@@ -504,6 +513,7 @@ static int selftest_expect_live(const char *label, uint64_t guest_root,
         return 1;
     }
     serial_puts("[FAIL] SPTM validator "); serial_puts(label);
+    serial_print_hex(" tables=", c.tables);
     serial_print_hex(" leaves=", c.leaves);
     serial_print_hex(" mapped=", c.mapped);
     serial_print_hex(" dead=", c.dead);
@@ -514,52 +524,84 @@ static int selftest_expect_live(const char *label, uint64_t guest_root,
     return 0;
 }
 
-/* SPTM v2 validator self-tests (hypervisor, before guest launch): mutate Dom0
- * guest page tables four ways, require rejection with the expected GVA, then
- * restore and validate live Dom0 + Dom1 tables with exact leaf counts. */
+/* SPTM v3 validator self-tests (hypervisor, before guest launch): mutate Dom0
+ * guest page tables/ownership windows, require rejection with the expected GVA
+ * and error code, then restore and validate live Dom0 + Dom1 tables with exact
+ * table/leaf counts and no orphan GUEST_PT metadata. */
 int guestmem_validator_selftest(uint64_t l2_root_dom0, uint64_t l2_root_dom1, int is_ept)
 {
     uint64_t *pd = (uint64_t *)(uintptr_t)GUEST_PD_GPA;
     uint64_t *pt4 = (uint64_t *)(uintptr_t)(GUEST_PT_BASE_GPA + 4ULL * 4096ULL);
     uint64_t orig_pd4 = pd[4];
+    uint64_t orig_pd7 = pd[7];
     uint64_t orig_810 = pt4[0x10];
     uint64_t orig_800 = pt4[0];
     uint64_t orig_830 = pt4[0x30];
+    const uint64_t dom0_win = GUEST_PML4_GPA;
+    const uint64_t dom0_win_len = GUEST_PT_END_GPA - GUEST_PML4_GPA;
+    const uint64_t dom1_win = DOM1_PML4_GPA;
+    const uint64_t dom1_win_len = DOM1_PT_END_GPA - DOM1_PML4_GPA;
     int ok = 1;
 
     /* 1: retarget Dom0 data leaf 0x810000 -> code frame 0x800000. */
     pt4[0x10] = (orig_810 & ~0x000FFFFFFFFFF000ULL) | 0x800000ULL;
     ok &= selftest_expect_reject("retargeted data->code leaf (0x810000->0x800000)",
-                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x810000);
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept,
+                                 dom0_win, dom0_win_len, 0x810000,
+                                 SPTM_VALIDATE_GUEST_PERM);
     pt4[0x10] = orig_810;
 
     /* 2: set NX on code leaf 0x800000 (executable code must stay NX=0). */
     pt4[0] = orig_800 | (1ULL << 63);
     ok &= selftest_expect_reject("NX-marked code leaf (0x800000)",
-                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x800000);
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept,
+                                 dom0_win, dom0_win_len, 0x800000,
+                                 SPTM_VALIDATE_GUEST_PERM);
     pt4[0] = orig_800;
 
     /* 3: set PS (2 MiB huge page) on Dom0 PD[4]. */
     pd[4] = orig_pd4 | (1ULL << 7);
     ok &= selftest_expect_reject("PS huge page in guest PD[4]",
-                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x800000);
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept,
+                                 dom0_win, dom0_win_len, 0x800000,
+                                 SPTM_VALIDATE_GUEST_PS);
     pd[4] = orig_pd4;
 
     /* 4: clear RW on guest PT leaf 0x830000 (page-table page). */
     pt4[0x30] = orig_830 & ~2ULL;
     ok &= selftest_expect_reject("non-writable guest PT leaf (0x830000)",
-                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept, 0x830000);
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept,
+                                 dom0_win, dom0_win_len, 0x830000,
+                                 SPTM_VALIDATE_GUEST_LEAF);
     pt4[0x30] = orig_830;
 
+    /* 5: NPT/EPT root pointer into guest-owned data (not HV_PRIVATE).
+       0x8e0000 stays GUEST_DATA in Dom0's data window. */
+    ok &= selftest_expect_reject("non-HV_PRIVATE NPT/EPT table root (0x8e0000)",
+                                 GUEST_PML4_GPA, 0x8E0000ULL, 0, is_ept,
+                                 dom0_win, dom0_win_len, 0,
+                                 SPTM_VALIDATE_L2_TABLE_OWNER);
+
+    /* 6: unlink Dom0 PT page 7 (0x83a000) from PD[7] so it becomes an
+       orphan GUEST_PT frame inside the declared ownership window. */
+    pd[7] = 0;
+    ok &= selftest_expect_reject("orphan GUEST_PT page (0x83a000)",
+                                 GUEST_PML4_GPA, l2_root_dom0, 0, is_ept,
+                                 dom0_win, dom0_win_len, 0,
+                                 SPTM_VALIDATE_ORPHAN_PT);
+    pd[7] = orig_pd7;
+
     ok &= selftest_expect_live("Dom0 tables", GUEST_PML4_GPA, l2_root_dom0, 0, is_ept,
-                               0xF00ULL, 0x7A2ULL, 0x75EULL);
+                               dom0_win, dom0_win_len,
+                               0xF00ULL, 0x7A2ULL, 0x75EULL, 11ULL);
     ok &= selftest_expect_live("Dom1 tables", DOM1_PML4_GPA, l2_root_dom1, 1, is_ept,
-                               0xF00ULL, 0x5EULL, 0xEA2ULL);
-    if (!ok) serial_puts("[FAIL] SPTM v2 validator self-test\n");
+                               dom1_win, dom1_win_len,
+                               0xF00ULL, 0x5EULL, 0xEA2ULL, 11ULL);
+    if (!ok) serial_puts("[FAIL] SPTM v3 validator self-test\n");
     return ok ? 0 : -1;
 }
 
-/* Milestone 2 / SPTM v2: 4 KiB EPT granularity for the 0..16 MiB guest range.
+/* Milestone 2 / SPTM v3: 4 KiB EPT granularity for the 0..16 MiB guest range.
  *   [0,1MiB)        RW NX      (legacy low memory)
  *   [1MiB,8MiB)     UNMAPPED   (hypervisor RAM hidden)
  *   [8MiB,8MiB+64K) R+X        (guest payload code locked: writes trap)
@@ -657,12 +699,14 @@ int vmexit_dispatch(struct guest_regs *r){
             serial_puts("[PASS] EPT write-violation on read-only guest page table trapped\n");
             serial_print_hex("  gpa=", gpa); serial_puts("\n");
             struct sptm_pt_check chk;
-            int rc = sptm_validate_guest_pt(GUEST_PML4_GPA, phys_of(ept_pml4), 0, 1, &chk);
-            if (rc == 0 && chk.violations == 0 && chk.leaves == 0xF00ULL &&
-                chk.mapped == 0x7A2ULL && chk.dead == 0x75EULL)
-                serial_puts("[PASS] SPTM v2 post-trap validator: Dom0 tables unchanged (leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)\n");
+            int rc = sptm_validate_guest_pt_ex(GUEST_PML4_GPA, phys_of(ept_pml4), 0, 1,
+                                               GUEST_PML4_GPA,
+                                               GUEST_PT_END_GPA - GUEST_PML4_GPA, &chk);
+            if (rc == 0 && chk.violations == 0 && chk.tables == 11ULL &&
+                chk.leaves == 0xF00ULL && chk.mapped == 0x7A2ULL && chk.dead == 0x75EULL)
+                serial_puts("[PASS] SPTM v3 post-trap validator: Dom0 tables unchanged (tables=0xb leaves=0xf00 mapped=0x7a2 dead=0x75e violations=0)\n");
             else
-                serial_puts("[FAIL] SPTM v2 post-trap validator: Dom0 tables changed\n");
+                serial_puts("[FAIL] SPTM v3 post-trap validator: Dom0 tables changed\n");
             if (vmw(VMCS_GUEST_RIP, rip + ilen, "eptpt_rip_advance")!=0) return 1;
             return 0; /* resume: write suppressed */
         }
@@ -824,7 +868,7 @@ static int setup_vmcs(uint64_t cr0_adj, uint64_t cr4_adj,
     return fails ? -1 : 0;
 }
 
-/* Dom1 EPT (SPTM v2): block 4 only (8..10 MiB), 4K granular. Ring GPA
+/* Dom1 EPT (SPTM v3): block 4 only (8..10 MiB), 4K granular. Ring GPA
  * 0x870000 -> PA(&trap_ring) RW NX; code RX; GDT/IDT RW NX; Dom1 guest page
  * tables 0x8C0000..0x8CB000 R-only NX A|D; stack 64 pages RW NX. */
 static uint8_t dom1_ept_pml4[4096] __attribute__((aligned(4096)));
@@ -992,7 +1036,7 @@ void kmain(void){
     build_ept_m1();
     build_dom1_ept();
     if (guestmem_validator_selftest(phys_of(ept_pml4), phys_of(dom1_ept_pml4), 1) != 0) {
-        serial_puts("[FAIL] SPTM v2 validator self-test (EPT)\n"); cpu_halt_forever();
+        serial_puts("[FAIL] SPTM v3 validator self-test (EPT)\n"); cpu_halt_forever();
     }
     if (ctrr_init() != 0) { serial_puts("[FAIL] CTRR init (VMX)\n"); cpu_halt_forever(); }
     (void)ctrr_selftest();

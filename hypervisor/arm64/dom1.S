@@ -1,13 +1,37 @@
-/* Dom1 watchdog payload (EL1, MMU off, own stage-2 domain).
+/* Dom1 watchdog payload (EL1, MMU off, own Stage-2 domain/VMID).
  * Polls the shared trap ring at IPA 0x43000000 (head@+0, tail@+4, slots@+8,
  * record = 40 bytes: type,reason,gpa,rip,aux,seq as u32/u32/u64/u64/u64/u64).
- * Prints each record to PL011, advances tail, and after 2 records HVCs to EL2. */
+ * First attempts a privileged HVC #1 ownership request, which EL2 must deny
+ * because the AI domain has no ownership authority. Then prints every ring
+ * record to PL011, advances tail, and signals completion with HVC #0. */
     .section .guest2, "ax"
     .global dom1_entry
 dom1_entry:
     mov x20, #0x09000000          /* UART */
     mov x21, #0x43000000          /* ring */
     mov x22, #0                 /* seen count */
+
+    /* AI domain HVC #1 denial: ask to seal HV RAM (0x40000000), expected gen=1.
+       EL2 must reject by domain authority before inspecting state or gen. */
+    mov x0, #1                    /* SEAL_RX */
+    movz x1, #0x4000, lsl #16     /* HV_PRIVATE page */
+    mov x2, #1
+    hvc #1
+    cmp x0, #0
+    b.ge .Ld_fail                 /* must be negative */
+    mov x28, x0
+    adr x19, .Ld_denied
+    bl .Ld_prints
+    neg x0, x28
+    bl .Ld_printhex
+    adr x19, .Ld_denied_end
+    bl .Ld_prints
+    b .Ld_loop
+.Ld_fail:
+    adr x19, .Ld_failmsg
+    bl .Ld_prints
+    b .Ld_hang
+
 .Ld_loop:
     ldr w23, [x21]                /* head */
     ldr w24, [x21, #4]            /* tail */
@@ -74,19 +98,21 @@ dom1_entry:
 .Ld_pdone:
     ret
 
-/* x0 = value (32-bit), prints hex without leading zeros (at least one digit) */
+/* x0 = value, prints hex without leading zeros (at least one digit) */
 .Ld_printhex:
     mov x9, #60
+    mov x11, #0
 .Lph_loop:
-    mov x0, x0                  /* keep */
     lsr x1, x0, x9
     and x1, x1, #15
     /* skip leading zeros unless last nibble */
     cbnz x1, .Lph_emit
+    cbnz x11, .Lph_emit
     cmp x9, #0
     beq .Lph_emit
     b .Lph_next
 .Lph_emit:
+    mov x11, #1
     cmp x1, #10
     b.lo .Lph_digit
     add x1, x1, #('a' - 10)
@@ -133,3 +159,6 @@ dom1_entry:
 .Ld_msg4: .asciz " seq="
 .Ld_nl:   .asciz "\n"
 .Ld_done: .asciz "[DOM1] watchdog consumed all traps, signalling EL2\n"
+.Ld_denied: .asciz "[PASS] Dom1 AI-domain HVC #1 denied status=-"
+.Ld_denied_end: .asciz " (no ownership authority)\n"
+.Ld_failmsg: .asciz "[DOM1-FAIL] AI-domain HVC #1 unexpectedly granted\n"

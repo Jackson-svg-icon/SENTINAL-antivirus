@@ -28,7 +28,10 @@ hypervisor/**/*.iso
 hypervisor/**/*.flat
 hypervisor/**/*.o
 hypervisor/**/iso/
+hypervisor/**/iso-efi/
 hypervisor/x86_64/build-usb/
+hypervisor/tests/test_sptm
+hypervisor/tests/test_sptm.exe
 *.tmp
 
 __pycache__/
